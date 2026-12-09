@@ -1,0 +1,4 @@
+.codex/
+.playwright-cli/
+qa/
+node_modules/

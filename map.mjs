@@ -1,0 +1,163 @@
+const PLOT = '#1c3344'
+const ROAD = '#172633'
+const MARK = '#658091'
+const PALETTES = {
+  hub: { top: '#b1d8d7', front: '#5c9a9f', side: '#397381', glow: '#69d6d6' },
+  retail: { top: '#ddbd91', front: '#ad8a62', side: '#7c6653', glow: '#ffce85' },
+  service: { top: '#aac4e2', front: '#6a8dad', side: '#4a6b8a', glow: '#9fcafe' },
+  closed: { top: '#546a79', front: '#405867', side: '#32495a', glow: '' },
+  block: { top: '#476473', front: '#38515f', side: '#2a4353', glow: '' },
+}
+
+const point = (x, y, z = 0) => [450 + 26 * (x - y), 54 + 10.8 * (x + y) - z]
+
+function polygon(context, points, fill, stroke) {
+  context.beginPath()
+  points.forEach(([x, y], i) => i ? context.lineTo(x, y) : context.moveTo(x, y))
+  context.closePath()
+  if (fill) {
+    context.fillStyle = fill
+    context.fill()
+  }
+  if (stroke) {
+    context.strokeStyle = stroke
+    context.stroke()
+  }
+}
+
+function line(context, start, end, stroke, width = 1) {
+  context.lineWidth = width
+  context.beginPath()
+  context.moveTo(...start)
+  context.lineTo(...end)
+  context.strokeStyle = stroke
+  context.stroke()
+  context.lineWidth = 1
+}
+
+function ground(context, x, y, width, depth, fill, stroke) {
+  polygon(context, [point(x, y), point(x + width, y), point(x + width, y + depth), point(x, y + depth)], fill, stroke)
+}
+
+function building(context, x, y, w, d, height, colors, windows = true) {
+  ground(context, x + 0.22, y + 0.26, w + 0.2, d + 0.2, '#0b1b29aa')
+  const a = point(x, y, height)
+  const b = point(x + w, y, height)
+  const c = point(x + w, y + d, height)
+  const e = point(x, y + d, height)
+  polygon(context, [b, c, point(x + w, y + d), point(x + w, y)], colors.side)
+  polygon(context, [e, c, point(x + w, y + d), point(x, y + d)], colors.front)
+  polygon(context, [a, b, c, e], colors.top, '#b9cdd130')
+  if (windows && height > 15) {
+    for (let offset = 0.12; offset < w - 0.3; offset += 0.46) {
+      const left = x + offset
+      const right = left + 0.33
+      polygon(context, [point(left, y + d, height * 0.65), point(right, y + d, height * 0.65),
+        point(right, y + d, height * 0.22), point(left, y + d, height * 0.22)], '#1d3444')
+      if (colors.glow) line(context, point(left, y + d + 0.01, height * 0.61), point(right, y + d + 0.01, height * 0.61), colors.glow)
+    }
+    line(context, e, c, '#d2e0dd68', 1.5)
+  }
+}
+
+function car(context, x, y, color, across = false) {
+  const palette = { top: color, side: '#354654', front: '#637582' }
+  const width = across ? 0.27 : 0.54
+  const depth = across ? 0.54 : 0.27
+  building(context, x, y, width, depth, 4, palette, false)
+  const start = point(x + width * 0.25, y + depth * 0.25, 6)
+  const end = point(x + width * 0.72, y + depth * 0.72, 6)
+  line(context, start, end, '#1b3041', 2.5)
+}
+
+function tree(context, x, y) {
+  const [cx, cy] = point(x, y)
+  context.fillStyle = '#0d243084'
+  context.beginPath()
+  context.ellipse(cx + 4, cy + 1, 10, 4, -0.18, 0, Math.PI * 2)
+  context.fill()
+  line(context, [cx, cy], [cx, cy - 11], '#61897f', 2)
+  polygon(context, [[cx, cy - 25], [cx + 8, cy - 13], [cx + 5, cy - 7], [cx - 6, cy - 10], [cx - 8, cy - 16]], '#426e68')
+  polygon(context, [[cx, cy - 25], [cx, cy - 12], [cx - 6, cy - 10], [cx - 8, cy - 16]], '#619286')
+}
+
+function lot(context, { x, y, w, d, palette, height, open }) {
+  ground(context, x - 0.55, y - 0.52, w + 1.1, d + 1.7, '#2b4353', '#8ba3b54e')
+  ground(context, x - 0.45, y + d + 0.01, w + 0.9, 0.96, '#263845')
+  for (let offset = 0; offset <= w; offset += 0.51) {
+    line(context, point(x + offset, y + d + 0.2), point(x + offset, y + d + 0.82), '#91a0a477')
+  }
+  building(context, x, y, w, d, height, palette)
+  if (open) {
+    car(context, x + 0.15, y + d + 0.24, '#d5e5ed', true)
+    car(context, x + 0.67, y + d + 0.22, palette.glow, true)
+    car(context, x + 1.70, y + d + 0.23, '#d8b187', true)
+  }
+}
+
+export function drawMap(canvas, state, selected) {
+  const context = canvas.getContext('2d')
+  context.clearRect(0, 0, canvas.width, canvas.height)
+  if (canvas.width > 900) context.setTransform(canvas.width / 900, 0, 0, canvas.height / 414, 0, 0)
+
+  for (let x = 12; x < 900; x += 20) {
+    for (let y = 12; y < 414; y += 20) {
+      context.fillStyle = '#7d9db030'
+      context.fillRect(x, y, 1, 1)
+    }
+  }
+
+  polygon(context, [point(0, 16), point(16, 16), point(16, 0),
+    point(16, 0, -10), point(16, 16, -10), point(0, 16, -10)], '#0c1b28', '#213c51')
+  ground(context, 0, 0, 16, 16, PLOT, '#365369')
+  for (let tile = 1; tile < 16; tile += 1) {
+    line(context, point(tile, 0), point(tile, 16), '#adc9d812')
+    line(context, point(0, tile), point(16, tile), '#adc9d812')
+  }
+  ground(context, 7.15, 0, 1.55, 16, ROAD, '#72899352')
+  ground(context, 0, 6.45, 16, 1.55, ROAD, '#72899352')
+  context.setLineDash([8, 9])
+  line(context, point(7.93, 0.12), point(7.93, 15.85), MARK)
+  line(context, point(0.12, 7.23), point(15.85, 7.23), MARK)
+  context.setLineDash([])
+  for (let stripe = 0; stripe < 6; stripe += 1) {
+    line(context, point(7.33 + stripe * 0.22, 5.77), point(7.33 + stripe * 0.22, 6.2), '#8a9ea2', 2.5)
+  }
+
+  for (const [x, y, w, d, h] of [
+    [1.2, 1.7, 2.1, 2.3, 31], [3.8, 1.2, 1, 1.3, 47], [4.8, 3.2, 1.35, 1.3, 19],
+    [12.7, 0.55, 1.64, 1.25, 46], [14.2, 3.15, 1.1, 1.9, 25], [10, 1, 1.2, 0.8, 18],
+    [0.7, 8.8, 0.9, 1.4, 31], [0.9, 12.6, 1.4, 1.55, 30], [3.1, 14.3, 1.1, 0.95, 21],
+    [10.2, 13.85, 1.34, 1.3, 27], [13.7, 14.1, 1.45, 1.1, 23], [14.5, 9.55, 0.9, 1.55, 31],
+  ]) building(context, x, y, w, d, h, PALETTES.block)
+  for (const [x, y] of [
+    [0.8, 5.6], [1.6, 5.5], [2.6, 5.7], [3.7, 5.6], [6.55, 0.9], [6.55, 2.3],
+    [9.19, 6.1], [10.9, 5.9], [13.0, 6.0], [15.2, 6.1], [6.57, 12.7], [6.6, 14.4],
+    [9.2, 9.0], [9.2, 11.0], [9.2, 13], [12.4, 13.65], [15.3, 14.5],
+  ]) tree(context, x, y)
+
+  const lots = [
+    { id: 'retail', x: 10.32, y: 2.65, w: 2.85, d: 1.9, height: 29 },
+    { id: 'hub', x: 2.55, y: 9.12, w: 3.5, d: 2.6, height: 42 },
+    { id: 'service', x: 10.2, y: 9.55, w: 3.6, d: 2.55, height: 30 },
+  ]
+  for (const { id, ...plot } of lots) {
+    const open = Boolean(state.stores[id])
+    if (selected === id) {
+      const { x, y, w, d } = plot
+      context.shadowColor = PALETTES[id].glow
+      context.shadowBlur = 12
+      ground(context, x - 0.7, y - 0.69, w + 1.4, d + 2.05, '#32526490', PALETTES[id].glow)
+      context.shadowBlur = 0
+    }
+    lot(context, { ...plot, open, palette: open || selected === id ? PALETTES[id] : PALETTES.closed })
+  }
+  car(context, 7.50, 1.20, '#98afb8', true)
+  car(context, 8.06, 4.68, '#7fc4c9', true)
+  car(context, 2.0, 6.7, '#d6b991')
+  car(context, 13.3, 7.4, '#aac9de')
+  if (state.opened) {
+    car(context, 8.13, 13.07, '#d4dedf', true)
+    car(context, 5.7, 7.43, '#83d5d4')
+  }
+}
