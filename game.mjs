@@ -102,9 +102,13 @@ function count(state, key, value = 1) {
   state.totals[key] += value
 }
 
-function log(state, shop, title, detail, type = 'operation') {
-  state.events.unshift({ id: ++state.sequence, tick: state.tick, shop, title, detail, type })
+function log(state, shop, title, detail, type = 'operation', visual) {
+  state.events.unshift({ id: ++state.sequence, tick: state.tick, shop, title, detail, type, visual })
   state.events.length = Math.min(64, state.events.length)
+}
+
+function showJob(job, kind, extra) {
+  return { kind, job: job.id, vehicle: job.vehicle, slot: job.slot ?? 0, ...extra }
 }
 
 function newStore(id, name, fixed, capacity, parts) {
@@ -120,10 +124,11 @@ function startBusiness(state, site, team) {
   state.stores.hub = newStore('hub', place.name + '全功能店', place.fixed + staff.fixed,
     { sales: 1, delivery: staff.delivery, intake: 1, repair: staff.repair }, { ...INITIAL_PARTS })
   state.vehicles = { fuel: 1, electric: 1 }
-  log(state, 'hub', '首店挂牌营业', '展厅、交付区和维修车间已开放，基础业务由员工按排程处理。', 'milestone')
-  addJob(state, 'hub', 'delivery', 0, {
+  const first = addJob(state, 'hub', 'delivery', 1, {
     customer: '林女士', vehicle: 'fuel', promise: 3, title: '首台新车交付',
   })
+  log(state, 'hub', '首店挂牌营业', '展厅、交付区和维修车间已开放，基础业务由员工按排程处理。', 'milestone',
+    showJob(first, 'open'))
   seedDay(state)
   dispatch(state)
 }
@@ -201,15 +206,18 @@ function completeTask(state, job) {
     case 'lead':
       count(state, 'leads')
       job.stage = 'test'
-      job.ready += 1
+      job.ready = Math.max(state.tick + 1, job.testAt ?? 0)
+      log(state, job.shop, job.customer + '到店看车', vehicle.name + '｜销售顾问接待并核对试驾时段。', 'sales',
+        showJob(job, 'customerIn'))
       break
     case 'test':
       count(state, 'tests')
+      log(state, job.shop, job.customer + '完成试驾', vehicle.name +
+        (job.converts ? '｜客户已返回展厅洽谈。' : '｜客户预约后续跟进。'), 'sales', showJob(job, 'testReturn'))
       if (job.converts) {
         job.stage = 'contract'
       } else {
         finishJob(state, job)
-        log(state, job.shop, job.customer + '完成试驾', vehicle.name + '｜客户预约后续跟进。', 'sales')
       }
       break
     case 'contract':
@@ -222,7 +230,8 @@ function completeTask(state, job) {
       job.stage = 'delivery'
       shop.handoffs += 1
       count(state, 'handoffs')
-      log(state, 'retail', '首店接收新能源订单', job.customer + '的' + vehicle.name + '已进入首店交付排程。', 'cross')
+      log(state, 'retail', '首店接收新能源订单', job.customer + '的' + vehicle.name + '已进入首店交付排程。', 'cross',
+        showJob(job, 'handoff', { from: 'retail', to: 'hub' }))
       break
     case 'delivery':
       shop.deliveries += 1
@@ -231,7 +240,8 @@ function completeTask(state, job) {
       count(state, 'contribution', vehicle.price - vehicle.cost)
       state.cash += vehicle.price
       finishJob(state, job)
-      log(state, job.shop, job.customer + '提走' + vehicle.name, '款项到账，备车检查、车辆资料和交车讲解已完成。', 'sales')
+      log(state, job.shop, job.customer + '提走' + vehicle.name, '款项到账，备车检查、车辆资料和交车讲解已完成。', 'sales',
+        showJob(job, 'deliveryDone'))
       break
     case 'intake':
       job.authorized = true
@@ -247,14 +257,15 @@ function completeTask(state, job) {
       state.cash += amount
       finishJob(state, job)
       log(state, job.shop, job.customer + '取车 · ' + job.title.replace(' · 待备件', ''),
-        (job.benefit ?? part.name + '已经安装') + '，完工检查及结算已确认。', 'service')
+        (job.benefit ?? part.name + '已经安装') + '，完工检查及结算已确认。', 'service',
+        showJob(job, 'repairDone'))
       break
     }
   }
 }
 
 function shipping(state, shipment) {
-  state.shipments.push({ id: ++state.sequence, ...shipment })
+  state.shipments.push({ id: ++state.sequence, departed: state.tick, ...shipment })
 }
 
 function receive(state) {
@@ -262,16 +273,19 @@ function receive(state) {
     if (shipment.eta > state.tick) return true
     if (shipment.vehicle) {
       state.vehicles[shipment.vehicle] += 1
-      log(state, 'hub', VEHICLES[shipment.vehicle].name + '到店', '整车已验收入库，可用于备车和交付。', 'inventory')
+      log(state, 'hub', VEHICLES[shipment.vehicle].name + '到店', '整车已验收入库，可用于备车和交付。', 'inventory',
+        { kind: 'stockArrive', vehicle: shipment.vehicle })
     } else if (shipment.jobId) {
       const job = state.jobs.find(({ id }) => id === shipment.jobId)
       job.reserved = true
       job.eta = null
       if (shipment.source) count(state, 'transfers')
-      log(state, job.shop, PARTS[job.part].name + '验收入库', '该件已分配给' + job.customer + '的工单。', 'cross')
+      log(state, job.shop, PARTS[job.part].name + '验收入库', '该件已分配给' + job.customer + '的工单。', 'cross',
+        showJob(job, 'partsArrive', { from: shipment.source, to: job.shop }))
     } else {
       state.stores[shipment.shop].parts[shipment.part] += shipment.amount
-      log(state, shipment.shop, PARTS[shipment.part].name + '补货到店', shipment.amount + ' 件已验收入库。', 'inventory')
+      log(state, shipment.shop, PARTS[shipment.part].name + '补货到店', shipment.amount + ' 件已验收入库。', 'inventory',
+        { kind: 'partsArrive' })
     }
     return false
   })
@@ -338,25 +352,99 @@ function requestPart(state, job, mode) {
   }
   shipping(state, { shop: job.shop, source: choice.source, jobId: job.id, part: job.part, eta: job.eta })
   log(state, job.shop, choice.label + ' · ' + PARTS[job.part].name,
-    '预计' + moment(job.eta) + '到店。' + (job.rebooked ? '顾问已与客户确认新的取车时段。' : '顾问已告知备件进度。'), 'cross')
+    '预计' + moment(job.eta) + '到店。' + (job.rebooked ? '顾问已与客户确认新的取车时段。' : '顾问已告知备件进度。'), 'cross',
+    showJob(job, 'partsSent', { from: choice.source, to: job.shop }))
   return ''
 }
 
-function dispatch(state) {
-  const used = {}
-  for (const job of state.jobs) {
-    if (job.until === null) continue
-    const key = job.shop + '/' + STAGES[job.stage].resource
-    used[key] = (used[key] ?? 0) + 1
+// Records created before station assignments occupy the first vacant positions.
+export function jobsInSlots(state, shop, resource) {
+  const count = state.stores[shop]?.capacity[resource] ?? 0
+  const slots = Array(count).fill(null)
+  const active = state.jobs.filter((job) => job.shop === shop && job.until !== null &&
+    STAGES[job.stage].resource === resource)
+  const unassigned = []
+  for (const job of active) {
+    if (slots[job.slot] === null) slots[job.slot] = job
+    else unassigned.push(job)
   }
-  // Start jobs by arrival order and reserve the worker, vehicle and parts together.
-  for (const job of state.jobs) {
-    if (job.until !== null || job.completed !== null || job.ready > state.tick) continue
+  for (const job of unassigned) {
+    const vacancy = slots.indexOf(null)
+    if (vacancy >= 0) slots[vacancy] = job
+  }
+  return slots
+}
+
+export function scheduleChoices(state, job) {
+  if (job.completed !== null || !['lead', 'test', 'delivery'].includes(job.stage)) return []
+  if (job.stage !== 'lead' && job.until !== null) return []
+  if (job.stage === 'delivery' && state.vehicles[job.vehicle] < 1) return []
+  const sales = job.stage !== 'delivery'
+  const resource = sales ? 'sales' : 'delivery'
+  const length = sales ? STAGES.test.ticks : STAGES.delivery.ticks
+  const slots = jobsInSlots(state, job.shop, resource)
+  if (!slots.length) return []
+  const earliest = job.stage === 'lead' ? (job.until ?? Math.max(state.tick, job.ready) + 1) + 1 :
+    job.earliest ?? job.ready
+  const releases = slots.map((active) => active?.until ?? state.tick)
+  const reserved = state.jobs.filter((other) => other !== job && other.shop === job.shop &&
+    other.completed === null && other.appointment !== undefined &&
+    (sales ? ['lead', 'test'].includes(other.stage) : other.stage === 'delivery') &&
+    (other.until === null || other.stage === 'lead'))
+  const first = Math.max(state.tick + 1, earliest, Math.min(...releases))
+  const choices = []
+  for (let at = first; at < first + DAY_TICKS && choices.length < 2; at += 1) {
+    const free = Array.from({ length }, (_, i) => at+i).every((point) =>
+      releases.filter((until) => until > point).length +
+      reserved.filter(({ appointment }) => appointment <= point && point < appointment + length).length < slots.length)
+    if (free) {
+      choices.push(at)
+      at += 1
+    }
+  }
+  return choices
+}
+
+function scheduleJob(state, job, at) {
+  if (!job || !scheduleChoices(state, job).includes(at)) return '可约时段已变化，请重新选择'
+  const delivery = job.stage === 'delivery'
+  job.earliest ??= job.ready
+  job.appointment = at
+  if (job.stage === 'lead') job.testAt = at
+  else job.ready = at
+  if (delivery && job.promise !== undefined && at + STAGES.delivery.ticks > job.promise) {
+    job.originalPromise ??= job.promise
+    job.promise = at + STAGES.delivery.ticks
+    job.rebooked = true
+  }
+  log(state, job.shop, job.customer + (delivery ? '已约交付' : '已约试驾'),
+    '顾问已确认从' + moment(at) + '开始安排。', 'sales')
+  return ''
+}
+
+const SHOW_START = { test: ['试驾驶出', 'testOut'], delivery: ['进入交付区', 'deliveryStart'],
+  intake: ['驶入接车区', 'intake'], repair: ['进入维修工位', 'repairStart'] }
+
+function dispatch(state) {
+  const occupancy = new Map()
+  const queue = state.jobs.filter((job) => job.until === null && job.completed === null && job.ready <= state.tick)
+  // Confirmed appointments take the next available compatible staff slot.
+  queue.sort((a, b) => (a.appointment ?? Infinity) - (b.appointment ?? Infinity) || a.id - b.id)
+  for (const job of queue) {
     const stage = STAGES[job.stage]
     const shop = state.stores[job.shop]
     const key = job.shop + '/' + stage.resource
-    if ((used[key] ?? 0) >= (shop.capacity[stage.resource] ?? 0)) continue
+    if (!occupancy.has(key)) occupancy.set(key, jobsInSlots(state, job.shop, stage.resource))
+    const slots = occupancy.get(key)
+    const slot = job.stage === 'repair' && job.preferredBay !== undefined ? job.preferredBay : slots.indexOf(null)
+    if (slots[slot] !== null) continue
     if (job.stage === 'delivery') {
+      if (job.appointment === undefined) {
+        const tomorrow = state.tick + 1
+        const reserved = state.jobs.filter((other) => other.shop === shop.id && other.stage === 'delivery' &&
+          other.appointment === tomorrow && other.until === null && other.completed === null).length
+        if (slots.filter((active) => !active || active.until <= tomorrow).length <= reserved) continue
+      }
       if (state.vehicles[job.vehicle] < 1) {
         if (state.policies.replenish) supplyVehicle(state, job.vehicle)
         continue
@@ -375,8 +463,12 @@ function dispatch(state) {
       if (!job.reserved) shop.parts[job.part] -= 1
       job.reserved = false
     }
+    job.slot = slot
     job.until = state.tick + (job.stage === 'repair' && job.part === 'repair' ? 3 : stage.ticks)
-    used[key] = (used[key] ?? 0) + 1
+    slots[slot] = job
+    const cue = SHOW_START[job.stage]
+    if (cue) log(state, job.shop, job.customer + cue[0], VEHICLES[job.vehicle].name + ' · ' + jobTitle(job),
+      job.part ? 'service' : 'sales', showJob(job, cue[1]))
   }
 }
 
@@ -440,7 +532,8 @@ function openBranch(state, key) {
     isRetail ? { sales: 1 } : { intake: 1, repair: 1 },
     isRetail ? {} : { maintenance: 4, electric: 2, repair: 0 })
   seedShop(state, key, dayOf(state.tick), true)
-  log(state, key, offer.type + '开业', offer.detail, 'milestone')
+  const first = state.jobs.find((job) => job.shop === key && job.stage === 'intake')
+  log(state, key, offer.type + '开业', offer.detail, 'milestone', first ? showJob(first, 'open') : { kind: 'open' })
   dispatch(state)
 }
 
@@ -450,6 +543,8 @@ export function jobStatus(state, job) {
   if (job.until !== null) {
     if (job.stage === 'repair') return '维修及复检中'
     if (job.stage === 'delivery') return '备车交付中'
+    if (job.stage === 'test') return '试驾中'
+    if (job.stage === 'intake') return '接车中'
     return '办理中'
   }
   if (job.stage === 'delivery' && state.vehicles[job.vehicle] === 0) return '待车源入库'
@@ -473,6 +568,21 @@ export function act(state, action) {
     state.paused = !state.paused
   } else if (action.type === 'advance') {
     advance(state, DAY_TICKS)
+  } else if (action.type === 'step') {
+    advance(state, 1)
+  } else if (action.type === 'schedule') {
+    error = scheduleJob(state, state.jobs.find(({ id }) => id === action.job), action.at)
+  } else if (action.type === 'bay') {
+    const job = state.jobs.find(({ id }) => id === action.job)
+    if (job?.completed === null && ['intake', 'repair'].includes(job.stage) &&
+      (job.stage === 'intake' || job.until === null) && Number.isInteger(action.bay) &&
+      action.bay >= 0 && action.bay < state.stores[job.shop].capacity.repair) {
+      job.preferredBay = action.bay
+      log(state, job.shop, job.customer + '已分配工位', '授权、工位和备件齐全后进入 ' + (action.bay + 1) + ' 号工位。', 'service')
+      dispatch(state)
+    } else {
+      error = '该工单或工位已变化，请查看当前排程'
+    }
   } else if (action.type === 'branch' && Object.hasOwn(BRANCHES, action.shop) && !state.stores[action.shop]) {
     const eligibility = expansion(state, action.shop)
     if (eligibility.allowed) openBranch(state, action.shop)
@@ -500,7 +610,8 @@ export function act(state, action) {
       state.cash -= price
       shop.fixed += 280
       shop.capacity[action.resource] += 1
-      log(state, 'hub', label, '新资源已加入排程，后续每日固定支出增加 ¥280。', 'milestone')
+      log(state, 'hub', label, '新资源已加入排程，后续每日固定支出增加 ¥280。', 'milestone',
+        { kind: 'upgrade', resource: action.resource, slot: shop.capacity[action.resource] - 1 })
       dispatch(state)
     }
   } else {

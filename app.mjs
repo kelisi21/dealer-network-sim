@@ -1,9 +1,10 @@
 import {
   BRANCHES, DAY_TICKS, PARTS, SITES, TEAMS, VEHICLES,
-  dayOf, expansion, fixedCost, jobStatus, jobTitle, moment, openingCost, partOptions, timeOf, waitingForParts,
-} from './game.mjs'
-import { loadGame } from './storage.mjs'
-import { drawMap } from './map.mjs'
+  dayOf, expansion, fixedCost, jobStatus, jobTitle, moment, openingCost, partOptions, scheduleChoices, timeOf, waitingForParts,
+} from './game.mjs?v=2'
+import { loadGame } from './storage.mjs?v=2'
+import { drawMap } from './map.mjs?v=2'
+import { SCENE_HEIGHT, SCENE_WIDTH, clipFrame, describeScene, hasRoute, motionTitle, mountScene, replayable } from './scene.mjs?v=2'
 
 const view = document.querySelector('#view')
 const clock = document.querySelector('#clock')
@@ -17,6 +18,10 @@ const selection = { site: 'avenue', team: 'balanced' }
 let state
 let page = 'overview'
 let selectedShop = 'hub'
+let inspected = null
+let clip = null
+let stopDrawing
+let lastTransfer
 let catchUp
 let pendingRequests = 0
 let requestQueue = Promise.resolve()
@@ -112,53 +117,55 @@ function branchOffer(id) {
   </section>`
 }
 
-function pendingCards() {
-  const jobs = waitingForParts(state)
-  if (!jobs.length) return '<p class="quiet">当前排程由员工处理。缺件、调拨等事项会在这里出现。</p>'
-  return '<div class="decision-list">' + jobs.slice(0, 3).map((job) => {
-    const options = partOptions(state, job).map((option) => {
-      const eta = state.tick + option.ticks
-      return action('part', `<span>${option.label}</span><small>${moment(eta)} 到店 · ${money(option.cost)}</small>`,
-        'data-job="' + job.id + '" data-method="' + option.id + '"', 'decision-option')
-    }).join('')
-    return `<article class="decision">
-      <h3>${job.customer} · ${PARTS[job.part].name}</h3>
-      <p>${state.stores[job.shop].name} · 约 ${moment(job.promise)} 取车</p>
-      <div class="decision-options">${options}</div>
-    </article>`
-  }).join('') + '</div>'
+function groupJobs(jobs, empty) {
+  if (!jobs.length) return '<p class="quiet">' + empty + '</p>'
+  return '<div class="sheet-list">' + jobs.map((job) => `
+    <button type="button" class="button sheet-item" data-inspect="job:${job.id}">
+      <span><b>${job.customer}</b><small>${jobTitle(job)}</small></span><span>${jobStatus(state, job)}</span>
+    </button>`).join('') + '</div>'
 }
 
-function dailyDesk() {
-  const shop = state.stores[selectedShop]
-  const { capacity } = shop
-  const inWork = state.jobs.filter((job) => job.shop === shop.id && job.until !== null).length
-  const openJobs = state.jobs.filter((job) => job.shop === shop.id && job.completed === null).length
-  const rows = shop.id === 'retail'
-    ? [['试驾顾问', capacity.sales], ['已交接订单', shop.handoffs], ['待办业务', openJobs]]
-    : [['交付位', capacity.delivery ?? 0], ['维修工位', capacity.repair], ['办理中', inWork]]
-  return `<section class="desk operating-desk">
-    <div class="desk-top"><div><h2>${labels[shop.id]}营业台</h2><p class="subtle">${shop.name}</p></div>
-      <span class="live-status ${state.paused ? 'paused' : ''}"><i></i>${state.paused ? '已暂停' : '营业中'}</span></div>
-    <dl class="resource-strip">${rows.map(([label, value]) => `<div><dt>${label}</dt><dd>${value}</dd></div>`).join('')}</dl>
-    <div class="decision-head"><h3>待你决定</h3><span>${waitingForParts(state).length} 项</span></div>
-    ${pendingCards()}
-    <div class="desk-controls">
-      ${action('pause', state.paused ? '继续营业' : '暂停营业', '', 'secondary')}
-      ${action('advance', '试玩推进一日 <span aria-hidden="true">⟶</span>', '', 'primary')}
-    </div>
+function sheet(title, detail, content) {
+  return `<section class="desk inspector" aria-label="现场详情">
+    <div class="sheet-heading"><h2>${title}</h2><button type="button" class="close-sheet" aria-label="收起详情" data-inspect="close">×</button></div>
+    ${detail ? '<p class="desk-intro">' + detail + '</p>' : ''}
+    ${content}
   </section>`
 }
 
-function stats() {
-  const metrics = [
-    ['待办业务', state.jobs.filter((job) => job.completed === null).length, '预约、订单与在修车辆', 'active'],
-    ['已交付车辆', state.totals.deliveries, '已到账并完成交车', ''],
-    ['已完工工单', state.totals.repairs, '保养、机修与完工检查', ''],
-    ['跨店协作', state.totals.handoffs + state.totals.transfers, '订单接收与配件验收', ''],
-  ]
-  return '<div class="stat-strip">' + metrics.map(([label, value, detail, type]) => `
-    <section class="stat ${type}"><h3>${label}</h3><b>${value}</b><span>${detail}</span></section>`).join('') + '</div>'
+function jobSheet(job) {
+  if (!job) return sheet('当前业务', '', '<p class="quiet">此业务已归档。可以在经营记录查看结果。</p>')
+  const status = jobStatus(state, job)
+  const leadOrTest = ['lead', 'test'].includes(job.stage)
+  const planned = job.appointment !== undefined && job.completed === null ?
+    '<p class="desk-intro">已安排从 ' + moment(job.appointment) + ' 起办理</p>' : ''
+  const estimate = job.promise !== undefined && job.completed === null ?
+    '<p class="desk-intro">约 ' + moment(job.promise) + ' 取车</p>' : ''
+  let choices = ''
+  if (waitingForParts(state).includes(job)) {
+    choices = `<div class="decision-options">${partOptions(state, job).map((option) =>
+      action('part', `<span>${option.label}</span><small>${moment(state.tick + option.ticks)} · ${money(option.cost)}</small>`,
+        'data-job="' + job.id + '" data-method="' + option.id + '"', 'decision-option')).join('')}</div>`
+  } else if (job.eta !== null) {
+    const route = state.events.find((event)=>event.visual?.job===job.id && event.visual.kind==='partsSent' && hasRoute(event))
+    choices = '<p class="quiet">备件预计 ' + moment(job.eta) + ' 到店验收。</p>' +
+      (route ? `<button type="button" class="button sheet-link" data-replay="${route.id}">查看调件路线 ↗</button>` : '')
+  } else {
+    const times = scheduleChoices(state, job)
+    if (times.length) {
+      choices = `<div class="decision-options">${times.map((at) =>
+        action('schedule', (leadOrTest ? '安排试驾 ' : '安排交付 ') + moment(at),
+          'data-job="' + job.id + '" data-at="' + at + '"')).join('')}</div>`
+    }
+  }
+  if (job.preferredBay !== undefined && job.completed === null && job.until === null && job.part) {
+    choices += '<p class="desk-intro">已分配至 ' + (job.preferredBay + 1) + ' 号工位</p>'
+  }
+  if (job.completed !== null) {
+    const event = state.events.find((entry) => entry.visual?.job === job.id && replayable(entry))
+    if (event) choices += `<button type="button" class="button sheet-link" data-replay="${event.id}">回放这笔业务 ▷</button>`
+  }
+  return sheet(job.customer, jobTitle(job) + ' · ' + status, planned + estimate + choices)
 }
 
 function milestones() {
@@ -196,11 +203,12 @@ function eventList(events) {
   return '<ol class="event-list">' + events.map((event) => `
     <li class="event ${event.type}">
       <i aria-hidden="true"></i>
-      <div><time>${moment(event.tick)} · ${labels[event.shop]}</time><b>${event.title}</b><p>${event.detail}</p></div>
+      <div><time>${moment(event.tick)} · ${labels[event.shop]}</time><b>${event.title}</b><p>${event.detail}</p>
+      ${replayable(event) ? `<button type="button" class="text-button" data-replay="${event.id}">回放 ▷</button>` : ''}</div>
     </li>`).join('') + '</ol>'
 }
 
-function supplies() {
+function supplies(header = true) {
   const shop = state.stores[selectedShop]
   if (!shop) return ''
   const inTransit = state.shipments.filter(({ shop: destination }) => destination === shop.id)
@@ -214,12 +222,10 @@ function supplies() {
   for (const [key, quantity] of Object.entries(shop.parts)) {
     rows.push(`<li><span>${PARTS[key].name}<small>在库可用</small></span><b>${quantity} 件</b></li>`)
   }
-  return `<section class="content-card">
-    <div class="section-head"><h2>库存与在途</h2><span>${labels[shop.id]}</span></div>
-    ${rows.length ? '<ul class="supply-list">' + rows.join('') + '</ul>' : '<p class="quiet">订单由首店匹配车源并安排交付。</p>'}
+  const content = `${rows.length ? '<ul class="supply-list">' + rows.join('') + '</ul>' : '<p class="quiet">订单由首店匹配车源并安排交付。</p>'}
     ${inTransit.length ? '<ul class="transit-list">' + inTransit.map((item) =>
-      '<li>' + (item.vehicle ? VEHICLES[item.vehicle].name : PARTS[item.part].name) + ' · ' + moment(item.eta) + ' 到店</li>').join('') + '</ul>' : ''}
-  </section>`
+      '<li>' + (item.vehicle ? VEHICLES[item.vehicle].name : PARTS[item.part].name) + ' · ' + moment(item.eta) + ' 到店</li>').join('') + '</ul>' : ''}`
+  return header ? `<section class="content-card"><div class="section-head"><h2>库存与在途</h2><span>${labels[shop.id]}</span></div>${content}</section>` : content
 }
 
 function policyToggle(key, title, detail, disabled = false) {
@@ -231,33 +237,117 @@ function policyToggle(key, title, detail, disabled = false) {
 
 function management() {
   const transferReady = state.totals.transfers > 0
-  return `<section class="content-card">
-    <div class="section-head"><h2>员工授权</h2><span>每日固定支出 ${money(fixedCost(state))}</span></div>
+  return `<p class="desk-intro">多店每日固定支出 ${money(fixedCost(state))}</p>
     ${policyToggle('replenish', '按订单补货', '进车和补件预留三日固定支出。')}
     ${policyToggle('transfer', '代办普通调拨', transferReady ?
-      '有备件可调时，安排运输和验收，并与客户确认时段。' : '完成首次备件调拨及验收后可启用。', !transferReady)}
-    ${selectedShop === 'hub' ? `<div class="upgrade-actions">
-      ${action('upgrade', '增设快保工位 · ' + money(24_000), 'data-shop="hub" data-resource="repair"', 'secondary')}
-      ${action('upgrade', '增设交付班次 · ' + money(20_000), 'data-shop="hub" data-resource="delivery"', 'secondary')}
-    </div>` : ''}
-  </section>`
+      '有备件可调时，安排运输和验收，并与客户确认时段。' : '完成首次备件调拨及验收后可启用。', !transferReady)}`
 }
 
-function overview() {
-  const desk = selectedShop !== 'hub' && !state.stores[selectedShop] ? branchOffer(selectedShop) :
-    state.opened ? dailyDesk() : openShop()
-  return `<div class="title-row">
-    <div><h1>${state.opened ? '营业总览' : '开起第一家店'}</h1>
-      <p>${state.opened ? '员工按预约、车型权益和备件状态推进业务。' : '选择店址和班组，配齐交付与售后资源。'}</p></div>
-    <div class="title-balance"><span>当前可用资金</span><strong>${money(state.cash)}</strong></div>
-  </div>
-  ${catchUp ? `<div class="offline-note"><span>离店期间补算 ${new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 1 }).format(catchUp.ticks / DAY_TICKS)} 个营业日 · 交付 ${catchUp.deliveries} 台 · 完工 ${catchUp.repairs} 单</span><button type="button" data-dismiss>收起</button></div>` : ''}
-  <div class="workspace">${mapCard()}${desk}</div>
-  ${state.opened ? stats() : ''}
-  ${milestones()}
-  ${state.opened ? `<div class="lower-grid">${queue()}${supplies()}${management()}
-    <section class="content-card"><div class="section-head"><h2>最近进度</h2><button type="button" class="text-button" data-page="records">查看记录 ↗</button></div>${eventList(state.events.slice(0, 5))}</section>
-  </div>` : ''}`
+function fieldDetails(model) {
+  if (!inspected) return ''
+  const { jobs } = model
+  if (inspected.startsWith('job:')) {
+    return jobSheet(state.jobs.find(({id})=>id===Number(inspected.split(':')[1])))
+  }
+  if (inspected === 'sales') {
+    return sheet('展厅与试驾', '点客户查看试驾时段。',
+      groupJobs(jobs.filter(({stage})=>['lead','test','contract','handoff'].includes(stage)), '展车可参观。下一位客户到店后会出现在这里。'))
+  }
+  if (inspected === 'delivery') {
+    return sheet('交付区', '车源、付款及交付检查齐全后可交车。',
+      groupJobs(jobs.filter(({stage})=>stage==='delivery'),'当前交付位空闲。') +
+      action('upgrade', '增加交付位 · ' + money(20_000), 'data-shop="hub" data-resource="delivery"', 'sheet-link'))
+  }
+  if (inspected === 'parts') return sheet('配件库', '', supplies(false))
+  if (inspected === 'staff') return sheet('员工授权', '', management())
+  const bay = inspected.startsWith('bay:') ? Number(inspected.split(':')[1]) : null
+  const repair = jobs.filter((job)=>job.stage==='intake'||(job.stage==='repair'&&job.until===null))
+  if (bay === null) return sheet('接车区', '接车顾问核对工单和车主授权。', groupJobs(repair,'当前没有待接车辆。'))
+  const repairChoices = repair.length ? '<div class="sheet-list">' + repair.slice(0,6).map((job)=>
+    action('bay', `<span><b>${job.customer}</b><small>${jobTitle(job)}</small></span><span>排入工位</span>`,
+      'data-job="' + job.id + '" data-bay="' + bay + '"', 'sheet-item')).join('') + '</div>' :
+    '<p class="quiet">工位空闲。车辆接车并确认配件后可安排入位。</p>'
+  const upgrade = selectedShop === 'hub' ? action('upgrade', '增设快保工位 · ' + money(24_000),
+    'data-shop="hub" data-resource="repair"', 'sheet-link') : ''
+  return sheet((bay+1) + ' 号维修工位', '选择一辆车分配给此工位。', repairChoices + upgrade)
+}
+
+function playControls() {
+  if (!state.opened) return ''
+  return `<div class="advance-controls">
+    ${action('pause', state.paused ? '继续营业' : '暂停营业', '', 'secondary')}
+    ${action('step', '推进半小时', '', 'secondary')}
+    ${action('advance', '试玩推进一日 <span aria-hidden="true">→</span>', '', 'primary')}
+  </div>`
+}
+
+function statusRibbon() {
+  const missing = waitingForParts(state).length
+  const last = state.events.find((event)=>event.shop===selectedShop&&replayable(event))
+  const current = catchUp ?
+    '离店期间 · 交付 ' + catchUp.deliveries + ' 台 · 完工 ' + catchUp.repairs + ' 单' :
+    '已交付 ' + state.totals.deliveries + ' 台 · 已完工 ' + state.totals.repairs + ' 单'
+  return `<div class="ribbon">
+    <span>${current}</span>
+    ${missing ? `<button type="button" class="button pending" data-pending>${missing} 辆待件</button>` : ''}
+    ${last ? `<button type="button" class="button" data-replay="${last.id}">回看刚才 ▷</button>` : ''}
+    <button type="button" class="button" data-inspect="staff">员工授权</button>
+  </div>`
+}
+
+function overview(model) {
+  const panel = model.open ? fieldDetails(model) : openShop()
+  const title = model.open ? state.stores[selectedShop].name : '开起第一家店'
+  const affordance = { hub: '点击车辆、工位或配件库', retail: '点击展车或顾客安排试驾', service: '点击接车区、维修工位或配件库' }
+  const markers = model.targets.map(({key,label,name,status,x,y})=>`
+    <button type="button" data-inspect="${key}" aria-label="${name}" aria-pressed="${inspected===key}"
+      class="scene-spot ${status} ${label?'labelled':''}" style="--x:${x}%;--y:${y}%">
+      ${label ? '<span>' + label + '</span>' : ''}
+    </button>`).join('')
+  return `<section class="stage-card ${panel?'has-sheet':''}" aria-labelledby="stage-name">
+    <div class="shop-stage">
+      <canvas id="shop-scene" width="${SCENE_WIDTH*2}" height="${SCENE_HEIGHT*2}" aria-hidden="true"></canvas>
+      <div class="stage-title">
+        <h1 id="stage-name">${title}</h1>
+        <p>${model.open ? affordance[model.id] : '待筹开 · 选择店址和班组'}</p>
+      </div>
+      <div class="scene-spots">${markers}</div>
+      <div class="motion-caption" data-playing hidden role="status"></div>
+    </div>
+    ${panel ? '<div class="stage-sheet">' + panel + '</div>' : ''}
+    ${model.open ? '<div class="stage-footer">' + statusRibbon() + playControls() + '</div>' : ''}
+  </section>
+  ${model.open ? `<details class="floor-details"><summary>门店业务与库存</summary>
+    <div class="lower-grid">${queue()}${supplies()}</div>
+  </details>` : ''}`
+}
+
+function activeRoutes() {
+  const routes = state.shipments.filter(({source})=>source).map((item)=>{
+    const route = state.events.find((event)=>event.visual?.job===item.jobId && event.visual.kind==='partsSent')
+    return `<li><div><b>${labels[item.source]} → ${labels[item.shop]}</b>
+      <small>${PARTS[item.part].name} · ${moment(item.eta)} 到店</small></div>
+      ${route ? `<button type="button" class="button" data-replay="${route.id}">看路线</button>` : ''}</li>`
+  })
+  const handoff = state.events.find((event)=>event.visual?.kind==='handoff')
+  if (handoff) routes.push(`<li><div><b>零售中心 → 全功能店</b><small>${handoff.title} · ${moment(handoff.tick)}</small></div>
+    <button type="button" class="button" data-replay="${handoff.id}">回看交接</button></li>`)
+  return routes.length ? '<ul class="route-list">' + routes.join('') + '</ul>' :
+    '<p class="quiet">有跨店订单或备件调拨时，运输和交接会在地图上出现。</p>'
+}
+
+function network() {
+  const branch = selectedShop !== 'hub' && !state.stores[selectedShop]
+  return `<div class="network-header"><h1>区域地图</h1>${playControls()}</div>
+    <div class="workspace">
+      ${mapCard()}
+      ${branch ? branchOffer(selectedShop) : `<section class="desk">
+        <h2>跨店协作</h2>${activeRoutes()}
+        ${!state.opened ? '<button type="button" class="button primary full" data-enter="hub">回首店筹开</button>' : ''}
+      </section>`}
+    </div>
+    <div class="route-caption" data-playing hidden role="status"></div>
+    ${milestones()}`
 }
 
 function records() {
@@ -292,24 +382,71 @@ function guide() {
       <h2>${title}</h2><p>${detail}</p><a href="${url}" target="_blank" rel="noopener noreferrer">${source} ↗</a></article>`).join('')}
     <article class="content-card guide-card"><h2>离店与回店</h2>
       <p>现实 1 小时推进 1 个模拟营业日。单次离线最多补算 8 小时，暂停时保留订单、库存和预约。「试玩推进一日」使用同样的经营规则。</p>
+      <p>点击展厅、车辆或工位安排业务。「推进半小时」适合观察一个现场动作。「回看刚才」播放已办结业务的经过。</p>
       <p>此设备的这个浏览器保存门店进度。用不同浏览器或独立的浏览器配置，可以各自开店。</p>
     </article>
   </div>`
 }
 
+function play(events, replay = false) {
+  if (events.length) clip = { events, start: performance.now(), replay, page, shop: selectedShop }
+}
+
+function viewEvent(event) {
+  const regional = hasRoute(event) && ['partsSent','handoff'].includes(event.visual.kind)
+  page = regional ? 'network' : 'overview'
+  selectedShop = regional ? event.visual.to : event.shop
+  inspected = null
+  play([event], event.visual.kind !== 'partsSent')
+  render()
+  window.scrollTo({ top: 0 })
+}
+
+function frameLabel(frame) {
+  const element = view.querySelector('[data-playing]')
+  if (!element) return
+  element.hidden = !frame
+  element.textContent = frame ? (frame.replay ? '回放 · ' : '') + motionTitle(frame.event) : ''
+}
+
+function mountMap(canvas, film, reduced) {
+  let raf, lastTime = -Infinity, label
+  function draw(now) {
+    const frame = reduced ? null : clipFrame(film, now)
+    if (now-lastTime >= 32 || !frame) {
+      lastTime = now
+      drawMap(canvas, state, selectedShop, frame)
+      if (frame?.event.id !== label) { label = frame?.event.id; frameLabel(frame) }
+    }
+    if (frame) raf = requestAnimationFrame(draw)
+  }
+  draw(performance.now())
+  return () => cancelAnimationFrame(raf)
+}
+
 function render() {
+  stopDrawing?.()
   const focused = document.activeElement
   const keepFocus = focused instanceof HTMLButtonElement && view.contains(focused) ? { ...focused.dataset } : null
+  const detailOpen = view.querySelector('.floor-details')?.open
   navigation.querySelectorAll('[data-page]').forEach((tab) => {
     if (tab.dataset.page === page) tab.setAttribute('aria-current', 'page')
     else tab.removeAttribute('aria-current')
   })
   clock.innerHTML = `<div><span>第 ${dayOf(state.tick)} 个营业日</span><b>${timeOf(state.tick)}</b></div>
-    <span class="clock-status ${state.paused ? 'paused' : ''}"><i></i>${state.opened ? state.paused ? '暂停' : '营业中' : '筹备中'}</span>`
-  view.innerHTML = page === 'records' ? records() : page === 'guide' ? guide() : overview()
+    <span class="clock-status ${state.paused ? 'paused' : ''}"><i></i>${state.opened ? state.paused ? '暂停' : '营业中' : '筹备中'}</span>
+    <span class="cash" aria-label="可用资金 ${money(state.cash)}">${money(state.cash)}</span>`
+  const model = page === 'overview' ? describeScene(state, selectedShop) : null
+  view.innerHTML = model ? overview(model) : page === 'network' ? network() : page === 'records' ? records() : guide()
   view.setAttribute('aria-busy', 'false')
-  const canvas = document.querySelector('#network-map')
-  if (canvas) drawMap(canvas, state, selectedShop)
+  if (detailOpen && view.querySelector('.floor-details')) view.querySelector('.floor-details').open = true
+  const film = clip?.page===page && clip?.shop===selectedShop ? clip : null
+  const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches
+  if (model) stopDrawing = mountScene(view.querySelector('#shop-scene'), model, film, frameLabel, reduced)
+  else if (page === 'network') stopDrawing = mountMap(view.querySelector('#network-map'), film, reduced)
+  if (reduced && film && clipFrame(film, performance.now())) {
+    frameLabel({ event: film.events.at(-1), replay: film.replay })
+  }
   if (keepFocus) {
     const target = [...view.querySelectorAll('button')].find((button) =>
       Object.keys(keepFocus).length > 0 && Object.entries(keepFocus).every(([key, value]) => button.dataset[key] === value))
@@ -317,17 +454,68 @@ function render() {
   }
 }
 
+function showNewBusiness(previous, nextAction, result) {
+  if (!previous || result.catchUp || !['overview','network'].includes(page)) return
+  const fresh = state.events.filter((event)=>event.id>previous.sequence && event.visual)
+  if (page === 'network') {
+    const route = fresh.find((event)=>hasRoute(event))
+    if (route) play([route], nextAction?.type==='advance' && replayable(route))
+    return
+  }
+  const here = fresh.filter(({shop})=>shop===selectedShop)
+  const opening = here.find(({visual})=>visual.kind==='open')
+  const expansion = here.find(({visual})=>visual.kind==='upgrade')
+  if (opening || expansion) {
+    play([opening ?? expansion])
+    return
+  }
+  const focused = here.filter(({visual})=>lastTransfer!==undefined && visual.job===lastTransfer &&
+    ['partsArrive','repairStart','repairDone'].includes(visual.kind)).reverse()
+  if (focused.length) {
+    const finished = focused.find(({visual})=>visual.kind==='repairDone')
+    const delivery = focused.find(({visual})=>visual.kind==='partsArrive')
+    play(finished ? [delivery,finished].filter(Boolean) : focused.slice(0,2), Boolean(finished))
+    if (finished) lastTransfer = undefined
+    return
+  }
+  if (nextAction?.type === 'advance') {
+    const played = here.find((event)=>replayable(event)&&!hasRoute(event))
+    if (played) play([played], true)
+  } else {
+    const visible = here.filter(({visual})=>!['partsSent','handoff'].includes(visual.kind)).reverse()
+    if (visible.length) play(visible.slice(0,2))
+  }
+}
+
 async function performRequest(nextAction) {
   try {
-    const previous = state?.revision
+    const previous = state
     const result = await loadGame(nextAction)
     state = result.state
     if (result.catchUp) catchUp = result.catchUp
     if (result.error) showMessage(result.error)
-    if (nextAction?.type === 'branch' && !result.error) showMessage(labels[nextAction.shop] + '已开业')
-    if (nextAction?.type === 'part' && !result.error) showMessage('备件已安排，顾问已更新进度')
-    if (nextAction || previous !== state.revision || result.catchUp) render()
-  } catch {
+    if (nextAction && !result.error) {
+      if (nextAction.type === 'branch') {
+        page = 'overview'
+        selectedShop = nextAction.shop
+        inspected = null
+        catchUp = null
+        showMessage(labels[nextAction.shop] + '已开业')
+      }
+      if (nextAction.type === 'part') {
+        lastTransfer = nextAction.job
+        showMessage('备件已安排，顾问已更新进度')
+      }
+      if (nextAction.type === 'schedule') showMessage('已安排预约 ' + moment(nextAction.at))
+      if (nextAction.type === 'bay') showMessage('已安排 ' + (nextAction.bay+1) + ' 号工位')
+    }
+    if (nextAction || previous?.revision !== state.revision || result.catchUp) {
+      showNewBusiness(previous, nextAction, result)
+      render()
+      if (nextAction?.type==='branch' && !result.error) window.scrollTo({ top: 0 })
+    }
+  } catch (error) {
+    console.error(error)
     if (state) showMessage('存档暂时不可用，请稍后重试。')
     else {
       view.setAttribute('aria-busy', 'false')
@@ -344,27 +532,58 @@ function synchronize(nextAction) {
   requestQueue = requestQueue.then(() => performRequest(nextAction))
 }
 
+function setInspection(next) {
+  const prior = inspected
+  inspected = next
+  render()
+  if (!next && prior) {
+    const trigger = [...view.querySelectorAll('[data-inspect]')].find((button)=>button.dataset.inspect===prior)
+    trigger?.focus({ preventScroll: true })
+  }
+}
+
 document.addEventListener('click', (event) => {
   const button = event.target.closest('button')
   if (!button || !state) return
   const data = button.dataset
   if (data.page) {
     page = data.page
+    if (page==='overview' && !state.stores[selectedShop]) selectedShop='hub'
+    clip = null
+    inspected = null
     render()
     window.scrollTo({ top: 0 })
     navigation.querySelector('[aria-current="page"]')?.focus({ preventScroll: true })
-  } else if (data.pick) {
-    selectedShop = data.pick
+  } else if (data.pick || data.enter) {
+    selectedShop = data.pick ?? data.enter
+    inspected = null
+    clip = null
+    if (state.stores[selectedShop] || selectedShop==='hub') page='overview'
     render()
+    if (page==='overview') window.scrollTo({ top: 0 })
+  } else if (data.inspect) {
+    setInspection(data.inspect==='close' || data.inspect===inspected ? null : data.inspect)
+  } else if (data.replay) {
+    const played = state.events.find(({id})=>id===Number(data.replay))
+    if (played?.visual) viewEvent(played)
+  } else if (data.pending !== undefined) {
+    const next = waitingForParts(state)[0]
+    if (next) {
+      if (next.shop!==selectedShop) clip=null
+      page='overview'
+      selectedShop=next.shop
+      inspected='job:'+next.id
+      render()
+    }
   } else if (data.setting) {
     selection[data.setting] = data.value
     render()
-  } else if (data.dismiss !== undefined) {
-    catchUp = null
-    render()
   } else if (data.act) {
-    synchronize({ ...data, ...selection, type: data.act, job: Number(data.job) })
+    synchronize({ ...data, ...selection, type: data.act, job: Number(data.job), at: Number(data.at), bay: Number(data.bay) })
   }
+})
+document.addEventListener('keydown', (event) => {
+  if (event.key==='Escape' && inspected) setInspection(null)
 })
 
 document.addEventListener('visibilitychange', () => {

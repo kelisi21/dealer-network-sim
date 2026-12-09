@@ -1,4 +1,4 @@
-import { act, createGame, syncClock } from './game.mjs'
+import { act, createGame, syncClock } from './game.mjs?v=2'
 
 const database = new Promise((resolve, reject) => {
   const request = indexedDB.open('my-dealership', 1)

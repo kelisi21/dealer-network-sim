@@ -3,11 +3,11 @@
   <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <meta name="theme-color" content="#101b28">
+    <meta name="theme-color" content="#f8f8ef">
     <meta name="description" content="开起第一家专营店，让员工按排程营业，再把订单和工单接到不同网点。">
     <title>我的专营店</title>
     <link rel="icon" href="./favicon.ico">
-    <link rel="stylesheet" href="./styles.css">
+    <link rel="stylesheet" href="./styles.css?v=2">
   </head>
   <body>
     <header class="masthead">
@@ -16,21 +16,22 @@
           <span class="brand-mark" aria-hidden="true"><i></i></span>
           <div><span class="brand-name">我的专营店</span><span class="brand-detail">云港 · 网点经营模拟</span></div>
         </div>
+        <nav class="navigation" aria-label="游戏页面">
+          <button type="button" data-page="overview" aria-current="page">门店现场</button>
+          <button type="button" data-page="network">区域地图</button>
+          <button type="button" data-page="records">经营记录</button>
+          <button type="button" data-page="guide">业务手册</button>
+        </nav>
         <div id="clock" class="clock"></div>
       </div>
     </header>
     <div class="shell">
-      <nav class="navigation" aria-label="游戏页面">
-        <button type="button" data-page="overview" aria-current="page">营业总览</button>
-        <button type="button" data-page="records">经营记录</button>
-        <button type="button" data-page="guide">业务手册</button>
-      </nav>
       <main id="view" aria-busy="true">
         <p class="loading">正在读取门店进度…</p>
       </main>
       <footer>独立试玩 · 模拟交易与客户数据 · 进度保存在此浏览器</footer>
     </div>
     <div id="message" class="toast" role="status" hidden></div>
-    <script type="module" src="./app.mjs"></script>
+    <script type="module" src="./app.mjs?v=2"></script>
   </body>
 </html>
