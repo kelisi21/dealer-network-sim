@@ -168,8 +168,24 @@ h2 { font-size: 17px; line-height: 1.45; }
   background: var(--card);
   border-top: 1px solid var(--line);
 }
-.ribbon, .advance-controls { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+.ribbon, .operating-clock { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
 .ribbon > span { color: var(--muted); font-size: 12px; margin-right: 4px; }
+.day-progress, .work-progress { display: grid; gap: 4px; color: var(--muted); font-size: 11px; }
+.day-progress { min-width: 112px; }
+.work-progress { margin-block: 9px; }
+progress {
+  display: block;
+  width: 100%;
+  height: 5px;
+  border: 0;
+  border-radius: 5px;
+  overflow: hidden;
+  accent-color: #4a7f6b;
+  background: #dce7d8;
+}
+progress::-webkit-progress-bar { background: #dce7d8; }
+progress::-webkit-progress-value { background: #4a7f6b; }
+progress::-moz-progress-bar { background: #4a7f6b; }
 
 .button {
   min-height: 34px;

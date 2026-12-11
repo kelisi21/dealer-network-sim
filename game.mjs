@@ -1,4 +1,5 @@
 export const DAY_TICKS = 16
+export const MINUTES_PER_TICK = 30
 export const TICK_MS = 60 * 60 * 1000 / DAY_TICKS
 export const MAX_IDLE_MS = 8 * 60 * 60 * 1000
 
@@ -55,8 +56,8 @@ const STAGES = {
 const CUSTOMERS = ['林女士', '周先生', '陈女士', '许先生', '李女士', '邓先生', '贺女士', '何先生']
 
 export const dayOf = (tick) => Math.floor(tick / DAY_TICKS) + 1
-export const timeOf = (tick) => {
-  const minutes = (tick % DAY_TICKS) * 30
+export const timeOf = (tick, minute = 0) => {
+  const minutes = (tick % DAY_TICKS) * MINUTES_PER_TICK + minute
   return String(9 + Math.floor(minutes / 60)).padStart(2, '0') + ':' + String(minutes % 60).padStart(2, '0')
 }
 export const moment = (tick) => '第 ' + dayOf(tick) + ' 日 ' + timeOf(tick)
@@ -425,6 +426,14 @@ function scheduleJob(state, job, at) {
 const SHOW_START = { test: ['试驾驶出', 'testOut'], delivery: ['进入交付区', 'deliveryStart'],
   intake: ['驶入接车区', 'intake'], repair: ['进入维修工位', 'repairStart'] }
 
+function workDuration(job) {
+  return job.stage === 'repair' && job.part === 'repair' ? 3 : STAGES[job.stage].ticks
+}
+
+export function jobTiming(job) {
+  return job.until === null ? null : { start: job.until - workDuration(job), end: job.until }
+}
+
 function dispatch(state) {
   const occupancy = new Map()
   const queue = state.jobs.filter((job) => job.until === null && job.completed === null && job.ready <= state.tick)
@@ -464,7 +473,7 @@ function dispatch(state) {
       job.reserved = false
     }
     job.slot = slot
-    job.until = state.tick + (job.stage === 'repair' && job.part === 'repair' ? 3 : stage.ticks)
+    job.until = state.tick + workDuration(job)
     slots[slot] = job
     const cue = SHOW_START[job.stage]
     if (cue) log(state, job.shop, job.customer + cue[0], VEHICLES[job.vehicle].name + ' · ' + jobTitle(job),
@@ -500,11 +509,15 @@ export function advance(state, ticks) {
   state.revision += ticks
 }
 
+export function clockCredit(state, now = Date.now()) {
+  if (!state.opened || state.paused) return state.carry
+  return state.carry + Math.min(MAX_IDLE_MS, Math.max(0, now - state.wall))
+}
+
 export function syncClock(state, now = Date.now()) {
-  const elapsed = Math.min(MAX_IDLE_MS, Math.max(0, now - state.wall))
+  const credit = clockCredit(state, now)
   state.wall = Math.max(now, state.wall)
   if (!state.opened || state.paused) return 0
-  const credit = elapsed + state.carry
   const ticks = Math.floor(credit / TICK_MS)
   state.carry = credit % TICK_MS
   if (ticks) advance(state, ticks)
@@ -566,10 +579,6 @@ export function act(state, action) {
     error = '请先完成首店筹开'
   } else if (action.type === 'pause') {
     state.paused = !state.paused
-  } else if (action.type === 'advance') {
-    advance(state, DAY_TICKS)
-  } else if (action.type === 'step') {
-    advance(state, 1)
   } else if (action.type === 'schedule') {
     error = scheduleJob(state, state.jobs.find(({ id }) => id === action.job), action.at)
   } else if (action.type === 'bay') {

@@ -1,10 +1,11 @@
 import {
-  BRANCHES, DAY_TICKS, PARTS, SITES, TEAMS, VEHICLES,
-  dayOf, expansion, fixedCost, jobStatus, jobTitle, moment, openingCost, partOptions, scheduleChoices, timeOf, waitingForParts,
-} from './game.mjs?v=2'
-import { loadGame } from './storage.mjs?v=2'
-import { drawMap } from './map.mjs?v=2'
-import { SCENE_HEIGHT, SCENE_WIDTH, clipFrame, describeScene, hasRoute, motionTitle, mountScene, replayable } from './scene.mjs?v=2'
+  BRANCHES, DAY_TICKS, MINUTES_PER_TICK, PARTS, SITES, TEAMS, TICK_MS, VEHICLES,
+  clockCredit, dayOf, expansion, fixedCost, jobStatus, jobTiming, jobTitle, moment, openingCost, partOptions,
+  scheduleChoices, timeOf, waitingForParts,
+} from './game.mjs?v=3'
+import { loadGame } from './storage.mjs?v=3'
+import { drawMap } from './map.mjs?v=3'
+import { SCENE_HEIGHT, SCENE_WIDTH, clipFrame, describeScene, hasRoute, motionTitle, mountScene, replayable } from './scene.mjs?v=3'
 
 const view = document.querySelector('#view')
 const clock = document.querySelector('#clock')
@@ -15,6 +16,7 @@ const money = (amount) => currency.format(amount)
 const labels = { hub: '全功能店', retail: '零售中心', service: '服务中心' }
 const axes = { hub: '33% 42%', retail: '74% 34%', service: '62% 72%' }
 const selection = { site: 'avenue', team: 'balanced' }
+const STORAGE_REFRESH_MS = 12_000
 let state
 let page = 'overview'
 let selectedShop = 'hub'
@@ -133,6 +135,10 @@ function sheet(title, detail, content) {
   </section>`
 }
 
+function progressMeter(label, start, end) {
+  return `<progress aria-label="${label}" data-start="${start}" max="${end-start}" value="0"></progress>`
+}
+
 function jobSheet(job) {
   if (!job) return sheet('当前业务', '', '<p class="quiet">此业务已归档。可以在经营记录查看结果。</p>')
   const status = jobStatus(state, job)
@@ -141,6 +147,11 @@ function jobSheet(job) {
     '<p class="desk-intro">已安排从 ' + moment(job.appointment) + ' 起办理</p>' : ''
   const estimate = job.promise !== undefined && job.completed === null ?
     '<p class="desk-intro">约 ' + moment(job.promise) + ' 取车</p>' : ''
+  const timing = jobTiming(job)
+  const work = timing ? `<div class="work-progress">
+    <p>预计 ${moment(timing.end)} 完成当前环节</p>
+    ${progressMeter('当前办理进度', timing.start, timing.end)}
+  </div>` : ''
   let choices = ''
   if (waitingForParts(state).includes(job)) {
     choices = `<div class="decision-options">${partOptions(state, job).map((option) =>
@@ -165,7 +176,7 @@ function jobSheet(job) {
     const event = state.events.find((entry) => entry.visual?.job === job.id && replayable(entry))
     if (event) choices += `<button type="button" class="button sheet-link" data-replay="${event.id}">回放这笔业务 ▷</button>`
   }
-  return sheet(job.customer, jobTitle(job) + ' · ' + status, planned + estimate + choices)
+  return sheet(job.customer, jobTitle(job) + ' · ' + status, planned + estimate + work + choices)
 }
 
 function milestones() {
@@ -272,12 +283,15 @@ function fieldDetails(model) {
   return sheet((bay+1) + ' 号维修工位', '选择一辆车分配给此工位。', repairChoices + upgrade)
 }
 
-function playControls() {
+function operatingClock() {
   if (!state.opened) return ''
-  return `<div class="advance-controls">
+  const start = state.tick - state.tick % DAY_TICKS
+  return `<div class="operating-clock">
+    <div class="day-progress">
+      <span>营业进度 · 09:00–17:00</span>
+      ${progressMeter('本营业日进度', start, start+DAY_TICKS)}
+    </div>
     ${action('pause', state.paused ? '继续营业' : '暂停营业', '', 'secondary')}
-    ${action('step', '推进半小时', '', 'secondary')}
-    ${action('advance', '试玩推进一日 <span aria-hidden="true">→</span>', '', 'primary')}
   </div>`
 }
 
@@ -315,7 +329,7 @@ function overview(model) {
       <div class="motion-caption" data-playing hidden role="status"></div>
     </div>
     ${panel ? '<div class="stage-sheet">' + panel + '</div>' : ''}
-    ${model.open ? '<div class="stage-footer">' + statusRibbon() + playControls() + '</div>' : ''}
+    ${model.open ? '<div class="stage-footer">' + statusRibbon() + operatingClock() + '</div>' : ''}
   </section>
   ${model.open ? `<details class="floor-details"><summary>门店业务与库存</summary>
     <div class="lower-grid">${queue()}${supplies()}</div>
@@ -338,7 +352,7 @@ function activeRoutes() {
 
 function network() {
   const branch = selectedShop !== 'hub' && !state.stores[selectedShop]
-  return `<div class="network-header"><h1>区域地图</h1>${playControls()}</div>
+  return `<div class="network-header"><h1>区域地图</h1>${operatingClock()}</div>
     <div class="workspace">
       ${mapCard()}
       ${branch ? branchOffer(selectedShop) : `<section class="desk">
@@ -360,7 +374,7 @@ function records() {
       <div class="section-head"><h2>日终结算</h2><span>最近 21 个营业日</span></div>
       ${reports ? `<div class="table-wrap"><table>
         <thead><tr><th>营业日</th><th>交付</th><th>完工</th><th>准时 / 改约 / 超时</th><th>经营结余</th><th>期末资金</th></tr></thead>
-        <tbody>${reports}</tbody></table></div>` : '<p class="quiet">营业日结束后生成结算。可在营业台选择「试玩推进一日」。</p>'}
+        <tbody>${reports}</tbody></table></div>` : '<p class="quiet">营业时钟走到 17:00 后生成当天结算。</p>'}
     </section>
     <section class="content-card history-card"><div class="section-head"><h2>业务时间线</h2></div>${eventList(state.events)}</section>`
 }
@@ -381,8 +395,8 @@ function guide() {
     ${entries.map(([title, detail, url, source]) => `<article class="content-card guide-card">
       <h2>${title}</h2><p>${detail}</p><a href="${url}" target="_blank" rel="noopener noreferrer">${source} ↗</a></article>`).join('')}
     <article class="content-card guide-card"><h2>离店与回店</h2>
-      <p>现实 1 小时推进 1 个模拟营业日。单次离线最多补算 8 小时，暂停时保留订单、库存和预约。「试玩推进一日」使用同样的经营规则。</p>
-      <p>点击展厅、车辆或工位安排业务。「推进半小时」适合观察一个现场动作。「回看刚才」播放已办结业务的经过。</p>
+      <p>营业从 09:00 持续到 17:00。现实约 60 分钟过一个营业日，员工按时段逐步处理业务。关页后按实际离开时长补算，最多计算 8 个现实小时。</p>
+      <p>暂停时营业时钟、在办业务和运输会一起停下。点击展厅、车辆或工位查看办理进度。「回看刚才」播放已办结业务的经过。</p>
       <p>此设备的这个浏览器保存门店进度。用不同浏览器或独立的浏览器配置，可以各自开店。</p>
     </article>
   </div>`
@@ -397,7 +411,8 @@ function viewEvent(event) {
   page = regional ? 'network' : 'overview'
   selectedShop = regional ? event.visual.to : event.shop
   inspected = null
-  play([event], event.visual.kind !== 'partsSent')
+  clip = null
+  if (event.visual.kind !== 'partsSent') play([event], true)
   render()
   window.scrollTo({ top: 0 })
 }
@@ -410,18 +425,39 @@ function frameLabel(frame) {
 }
 
 function mountMap(canvas, film, reduced) {
+  const moving = !reduced && !state.paused && state.shipments.some(({source})=>source)
   let raf, lastTime = -Infinity, label
   function draw(now) {
     const frame = reduced ? null : clipFrame(film, now)
-    if (now-lastTime >= 32 || !frame) {
+    if (now-lastTime >= (frame ? 32 : 500) || frame?.event.id !== label) {
       lastTime = now
-      drawMap(canvas, state, selectedShop, frame)
+      const tick = reduced ? state.tick : displayedTick(clockCredit(state))
+      drawMap(canvas, state, selectedShop, frame, tick)
       if (frame?.event.id !== label) { label = frame?.event.id; frameLabel(frame) }
     }
-    if (frame) raf = requestAnimationFrame(draw)
+    if (frame || moving) raf = requestAnimationFrame(draw)
   }
   draw(performance.now())
   return () => cancelAnimationFrame(raf)
+}
+
+function slotFraction(credit) {
+  // Keep the clock within the current slot until the matching transactions are saved.
+  return Math.min(credit, TICK_MS-1) / TICK_MS
+}
+
+function displayedTick(credit) {
+  return state.tick + slotFraction(credit)
+}
+
+function updateClock(credit = clockCredit(state)) {
+  const minute = Math.floor(slotFraction(credit)*MINUTES_PER_TICK)
+  const display = clock.querySelector('[data-clock-time]')
+  const time = timeOf(state.tick, minute)
+  if (display.textContent !== time) display.textContent = time
+  for (const meter of view.querySelectorAll('progress[data-start]')) {
+    meter.value = displayedTick(credit) - Number(meter.dataset.start)
+  }
 }
 
 function render() {
@@ -433,11 +469,12 @@ function render() {
     if (tab.dataset.page === page) tab.setAttribute('aria-current', 'page')
     else tab.removeAttribute('aria-current')
   })
-  clock.innerHTML = `<div><span>第 ${dayOf(state.tick)} 个营业日</span><b>${timeOf(state.tick)}</b></div>
+  clock.innerHTML = `<div><span>第 ${dayOf(state.tick)} 个营业日</span><b data-clock-time></b></div>
     <span class="clock-status ${state.paused ? 'paused' : ''}"><i></i>${state.opened ? state.paused ? '暂停' : '营业中' : '筹备中'}</span>
     <span class="cash" aria-label="可用资金 ${money(state.cash)}">${money(state.cash)}</span>`
   const model = page === 'overview' ? describeScene(state, selectedShop) : null
   view.innerHTML = model ? overview(model) : page === 'network' ? network() : page === 'records' ? records() : guide()
+  updateClock()
   view.setAttribute('aria-busy', 'false')
   if (detailOpen && view.querySelector('.floor-details')) view.querySelector('.floor-details').open = true
   const film = clip?.page===page && clip?.shop===selectedShop ? clip : null
@@ -454,12 +491,12 @@ function render() {
   }
 }
 
-function showNewBusiness(previous, nextAction, result) {
+function showNewBusiness(previous, result) {
   if (!previous || result.catchUp || !['overview','network'].includes(page)) return
   const fresh = state.events.filter((event)=>event.id>previous.sequence && event.visual)
   if (page === 'network') {
-    const route = fresh.find((event)=>hasRoute(event))
-    if (route) play([route], nextAction?.type==='advance' && replayable(route))
+    const route = fresh.find((event)=>hasRoute(event) && event.visual.kind!=='partsSent')
+    if (route) play([route])
     return
   }
   const here = fresh.filter(({shop})=>shop===selectedShop)
@@ -472,19 +509,12 @@ function showNewBusiness(previous, nextAction, result) {
   const focused = here.filter(({visual})=>lastTransfer!==undefined && visual.job===lastTransfer &&
     ['partsArrive','repairStart','repairDone'].includes(visual.kind)).reverse()
   if (focused.length) {
-    const finished = focused.find(({visual})=>visual.kind==='repairDone')
-    const delivery = focused.find(({visual})=>visual.kind==='partsArrive')
-    play(finished ? [delivery,finished].filter(Boolean) : focused.slice(0,2), Boolean(finished))
-    if (finished) lastTransfer = undefined
+    play(focused.slice(0,2))
+    if (focused.some(({visual})=>visual.kind==='repairDone')) lastTransfer = undefined
     return
   }
-  if (nextAction?.type === 'advance') {
-    const played = here.find((event)=>replayable(event)&&!hasRoute(event))
-    if (played) play([played], true)
-  } else {
-    const visible = here.filter(({visual})=>!['partsSent','handoff'].includes(visual.kind)).reverse()
-    if (visible.length) play(visible.slice(0,2))
-  }
+  const visible = here.filter(({visual})=>!['partsSent','handoff'].includes(visual.kind)).reverse()
+  if (visible.length) play(visible.slice(0,2))
 }
 
 async function performRequest(nextAction) {
@@ -493,6 +523,7 @@ async function performRequest(nextAction) {
     const result = await loadGame(nextAction)
     state = result.state
     if (result.catchUp) catchUp = result.catchUp
+    else if (previous && previous.tick !== state.tick) catchUp = null
     if (result.error) showMessage(result.error)
     if (nextAction && !result.error) {
       if (nextAction.type === 'branch') {
@@ -510,7 +541,7 @@ async function performRequest(nextAction) {
       if (nextAction.type === 'bay') showMessage('已安排 ' + (nextAction.bay+1) + ' 号工位')
     }
     if (nextAction || previous?.revision !== state.revision || result.catchUp) {
-      showNewBusiness(previous, nextAction, result)
+      showNewBusiness(previous, result)
       render()
       if (nextAction?.type==='branch' && !result.error) window.scrollTo({ top: 0 })
     }
@@ -590,5 +621,11 @@ document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'visible') synchronize()
 })
 window.addEventListener('pageshow', (event) => { if (event.persisted) synchronize() })
-setInterval(() => { if (document.visibilityState === 'visible') synchronize() }, 12_000)
+setInterval(() => {
+  if (!state || document.visibilityState !== 'visible') return
+  const now = Date.now()
+  const credit = clockCredit(state, now)
+  updateClock(credit)
+  if (credit >= TICK_MS || now-state.wall >= STORAGE_REFRESH_MS) synchronize()
+}, 500)
 synchronize()

@@ -127,7 +127,7 @@ function drawRoute(ctx, from, to, progress, order) {
   ctx.lineWidth=1
 }
 
-export function drawMap(canvas, state, selected, frame = null) {
+export function drawMap(canvas, state, selected, frame = null, tick = state.tick) {
   const context = canvas.getContext('2d')
   context.setTransform(canvas.width / 900, 0, 0, canvas.height / 414, 0, 0)
   context.fillStyle='#e9eddd'
@@ -198,9 +198,10 @@ export function drawMap(canvas, state, selected, frame = null) {
   for (const shipment of state.shipments.filter(({source})=>source).slice(0,4)) {
     if (visual?.job===shipment.jobId) continue
     const departed=shipment.departed ?? shipment.eta-5
-    drawRoute(context,shipment.source,shipment.shop,(state.tick-departed)/Math.max(1,shipment.eta-departed),false)
+    drawRoute(context,shipment.source,shipment.shop,(tick-departed)/Math.max(1,shipment.eta-departed),false)
   }
   if (visual?.from && visual.to) {
-    drawRoute(context,visual.from,visual.to,visual.kind==='partsSent' ? frame.progress*.22 : frame.progress,visual.kind==='handoff')
+    const progress = visual.kind==='partsArrive' && !frame.replay ? 1 : frame.progress
+    drawRoute(context,visual.from,visual.to,progress,visual.kind==='handoff')
   }
 }

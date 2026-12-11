@@ -1,4 +1,4 @@
-import { jobsInSlots, jobStatus } from './game.mjs?v=2'
+import { jobsInSlots, jobStatus } from './game.mjs?v=3'
 
 export const SCENE_WIDTH = 1200
 export const SCENE_HEIGHT = 650
