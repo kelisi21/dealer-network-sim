@@ -4,6 +4,7 @@ export const DAY_TICKS = 16
 export const MINUTES_PER_TICK = 30
 export const TICK_MS = 60 * 60 * 1000 / DAY_TICKS
 export const MAX_IDLE_MS = 8 * 60 * 60 * 1000
+const GARAGE_SPACES = 6
 
 export const PARTS = {
   maintenance: { name: '常用保养套件', cost: 180, price: 480 },
@@ -40,8 +41,9 @@ export const BRANCHES = {
 }
 
 const INITIAL_PARTS = { maintenance: 6, electric: 4, repair: 3 }
+const SERVICE_PARTS = { maintenance: 4, electric: 2, repair: 0 }
 const CREDIT_BUFFER = 3
-const SAVE_VERSION = 4
+const SAVE_VERSION = 6
 const EXPRESS_FEE = 80
 const EXPRESS_TICKS = 2
 const STAGES = {
@@ -57,6 +59,7 @@ const CUSTOMERS = ['林女士', '周先生', '陈女士', '许先生', '李女�
 const SALES_ROTATION = ['n7', 'sylphy', 'n6', 'teana', 'nx7', 'nx8']
 const LEGACY_MODELS = { fuel: 'sylphy', electric: 'n7' }
 const initialStock = () => Object.fromEntries(MODELS.map((id) => [id, 0]))
+const emptyGarage = () => Array(GARAGE_SPACES).fill(null)
 
 function restoreModels(state) {
   const stock = initialStock()
@@ -135,10 +138,40 @@ function restorePayments(state) {
   }
 }
 
+function restoreCashEntries(events) {
+  for (const event of events) {
+    if (event.cashLines) continue
+    const paid = /^已付(进车款|零件款|加急运费) ¥([\d,]+)。/.exec(event.detail)
+    if (paid) {
+      const label = paid[1] === '零件款' ? '零件采购款' : paid[1]
+      event.cashLines = [charge(label, Number(paid[2].replaceAll(',', '')))]
+      event.detail = event.detail.slice(paid[0].length)
+    } else if (event.detail.startsWith('这次送货免运费。')) {
+      event.cashLines = [charge('普通运费', 0)]
+      event.detail = event.detail.slice('这次送货免运费。'.length)
+    }
+  }
+}
+
 export function restoreGame(state) {
   if (state.version >= SAVE_VERSION) return state
   if (state.version === 1) restoreModels(state)
-  restorePayments(state)
+  if (state.version < 4) restorePayments(state)
+  restoreCashEntries(state.events)
+  if (!state.garage) {
+    const garage = MODELS.filter((vehicle) => state.vehicles[vehicle] > 0)
+    for (const vehicle of MODELS) {
+      for (let unit = 1; unit < state.vehicles[vehicle] && garage.length < GARAGE_SPACES; unit += 1) garage.push(vehicle)
+    }
+    state.garage = emptyGarage()
+    garage.forEach((vehicle, slot) => { state.garage[slot] = vehicle })
+  }
+  for (const [shop, { capacity }] of Object.entries(state.stores)) {
+    for (const resource of Object.keys(capacity)) {
+      jobsInSlots(state, shop, resource).forEach((job, slot) => { if (job) job.slot = slot })
+    }
+    if (capacity.repair) parkWaiting(state, shop)
+  }
   state.version = SAVE_VERSION
   state.revision += 1
   return state
@@ -166,6 +199,7 @@ export function createGame(now = Date.now()) {
     cash: 310_000,
     stores: {},
     vehicles: initialStock(),
+    garage: emptyGarage(),
     jobs: [],
     shipments: [],
     events: [],
@@ -179,8 +213,26 @@ export function createGame(now = Date.now()) {
 }
 
 export function openingCost(site, team) {
-  const parts = Object.entries(INITIAL_PARTS).reduce((sum, [key, count]) => sum + PARTS[key].cost * count, 0)
-  return SITES[site].setup + TEAMS[team].setup + VEHICLES.sylphy.cost + VEHICLES.n7.cost + parts
+  return -openingCharges(site, team).reduce((sum, line) => sum + line.amount, 0)
+}
+
+function charge(label, amount) {
+  return { label, amount: -amount }
+}
+
+function partsCharges(stock) {
+  return Object.entries(stock).filter(([, quantity]) => quantity > 0)
+    .map(([id, quantity]) => charge(PARTS[id].name + ' × ' + quantity, PARTS[id].cost * quantity))
+}
+
+function openingCharges(site, team) {
+  return [
+    charge('店址与开店设备', SITES[site].setup),
+    charge('增配接待设备', TEAMS[team].setup),
+    charge('轩逸家族进车款', VEHICLES.sylphy.cost),
+    charge('N7 进车款', VEHICLES.n7.cost),
+    ...partsCharges(INITIAL_PARTS),
+  ].filter(({ amount }) => amount !== 0)
 }
 
 export function fixedCost(state) {
@@ -192,8 +244,8 @@ function count(state, key, value = 1) {
   state.totals[key] += value
 }
 
-function log(state, shop, title, detail, type = 'operation', visual, payment) {
-  state.events.unshift({ id: ++state.sequence, tick: state.tick, shop, title, detail, type, visual, payment })
+function log(state, shop, title, detail, type = 'operation', visual, payment, cashLines) {
+  state.events.unshift({ id: ++state.sequence, tick: state.tick, shop, title, detail, type, visual, payment, cashLines })
   state.events.length = Math.min(64, state.events.length)
 }
 
@@ -208,17 +260,20 @@ function newStore(id, name, fixed, capacity, parts) {
 function startBusiness(state, site, team) {
   const place = SITES[site]
   const staff = TEAMS[team]
+  const charges = openingCharges(site, team)
   state.opened = true
-  state.cash -= openingCost(site, team)
+  state.cash += charges.reduce((sum, line) => sum + line.amount, 0)
   state.site = site
   state.stores.hub = newStore('hub', place.name + '全功能店', place.fixed + staff.fixed,
     { sales: 1, delivery: staff.delivery, intake: 1, repair: staff.repair }, { ...INITIAL_PARTS })
   state.vehicles = { ...initialStock(), sylphy: 1, n7: 1 }
+  state.garage[1] = 'n7'
+  state.garage[4] = 'sylphy'
   const first = addJob(state, 'hub', 'delivery', 1, {
     customer: '林女士', vehicle: 'sylphy', promise: 3, title: '第一次给客户交车',
   })
   log(state, 'hub', '第一家店开业了', '顾客可以来看车、提车、保养和修车。已有预约的事会由店员按时处理。', 'milestone',
-    showJob(first, 'open'))
+    showJob(first, 'open'), undefined, charges)
   seedDay(state)
   dispatch(state)
 }
@@ -363,6 +418,7 @@ function completeTask(state, job) {
     case 'intake':
       job.authorized = true
       job.stage = 'repair'
+      job.atIntake = true
       break
     case 'repair': {
       const part = PARTS[job.part]
@@ -385,9 +441,13 @@ function receive(state) {
   state.shipments = state.shipments.filter((shipment) => {
     if (shipment.eta > state.tick) return true
     if (shipment.vehicle) {
-      state.vehicles[shipment.vehicle] += 1
-      log(state, 'hub', VEHICLES[shipment.vehicle].name + '到店', '新车已检查，可以留给等着提车的顾客。', 'inventory',
-        { kind: 'stockArrive', vehicle: shipment.vehicle })
+      const { vehicle } = shipment
+      const garageSlot = state.garage.indexOf(null)
+      if (garageSlot >= 0) state.garage[garageSlot] = vehicle
+      state.vehicles[vehicle] += 1
+      log(state, 'hub', VEHICLES[vehicle].name + '到店',
+        garageSlot < 0 ? '新车已检查，停到车库里面。' : '新车已检查，停进待售车库的车位。', 'inventory',
+        { kind: 'stockArrive', vehicle, garageSlot })
     } else if (shipment.jobId) {
       const job = state.jobs.find(({ id }) => id === shipment.jobId)
       job.reserved = true
@@ -420,7 +480,8 @@ function supplyVehicle(state, vehicle) {
   state.cash -= cost
   shipping(state, { shop: 'hub', vehicle, eta: state.tick + 6 })
   log(state, 'hub', '进了一台' + VEHICLES[vehicle].name,
-    '已付进车款 ¥' + cost.toLocaleString('zh-CN') + '。预计 ' + moment(state.tick + 6) + ' 送到店。', 'inventory')
+    '预计 ' + moment(state.tick + 6) + ' 送到待售车库。', 'inventory',
+    undefined, undefined, [charge('进车款', cost)])
   return ''
 }
 
@@ -431,7 +492,8 @@ function supplyPart(state, shop, part, amount = 3) {
   state.cash -= cost
   shipping(state, { shop, part, amount, eta: state.tick + 5 })
   log(state, shop, '补了 ' + amount + ' 件' + PARTS[part].name,
-    '已付零件款 ¥' + cost.toLocaleString('zh-CN') + '。预计 ' + moment(state.tick + 5) + ' 送到店。', 'inventory')
+    '预计 ' + moment(state.tick + 5) + ' 送到零件库。', 'inventory',
+    undefined, undefined, [charge('零件采购款', cost)])
   return ''
 }
 
@@ -472,12 +534,11 @@ function requestPart(state, job, mode) {
     job.rebooked = true
   }
   shipping(state, { shop: job.shop, source: choice.source, jobId: job.id, part: job.part, eta: job.eta })
-  const charge = choice.id === 'supplier' ? '已付零件款 ¥' + choice.cost :
-    choice.shippingFee ? '已付加急运费 ¥' + choice.shippingFee : '这次送货免运费'
+  const chargeName = choice.id === 'supplier' ? '零件采购款' : choice.shippingFee ? '加急运费' : '普通运费'
   log(state, job.shop, choice.label + ' · ' + PARTS[job.part].name,
-    charge + '。预计 ' + moment(job.eta) + ' 到店。' +
+    '预计 ' + moment(job.eta) + ' 到店。' +
     (job.rebooked ? '店员已和车主约好新的取车时间。' : '店员已把送货时间告诉车主。'), 'cross',
-    showJob(job, 'partsSent', { from: choice.source, to: job.shop }))
+    showJob(job, 'partsSent', { from: choice.source, to: job.shop }), undefined, [charge(chargeName, choice.cost)])
   return ''
 }
 
@@ -549,6 +610,26 @@ function scheduleJob(state, job, at) {
 const SHOW_START = { test: ['出发试驾', 'testOut'], delivery: ['的新车开到提车区', 'deliveryStart'],
   intake: ['到店登记维修', 'intake'], repair: ['的车开上维修台', 'repairStart'] }
 
+const WAITING_SPACES = 2
+
+function parkWaiting(state, shop, animate = false) {
+  const waiting = state.jobs.filter((job) =>
+    job.shop === shop && job.stage === 'repair' && job.completed === null && job.until === null)
+  const free = Array.from({ length: WAITING_SPACES }, (_, index) => index)
+    .filter((slot) => !waiting.some((job) => job.waitingSlot === slot))
+  for (const job of waiting) {
+    if (job.waitingSlot !== undefined) continue
+    const arrived = Boolean(job.atIntake)
+    const slot = free.shift()
+    if (slot === undefined && !arrived) continue
+    if (slot !== undefined) job.waitingSlot = slot
+    delete job.atIntake
+    if (animate) log(state, shop, job.customer + '的车等候维修',
+      slot === undefined ? '店前位置已满，先停到场外等候。' : '车辆已安排到等候车位。', 'service',
+      showJob(job, 'repairWait', { waitingSlot: slot, fromIntake: arrived }))
+  }
+}
+
 function workDuration(job) {
   return job.stage === 'repair' && job.part === 'repair' ? 3 : STAGES[job.stage].ticks
 }
@@ -557,8 +638,21 @@ export function jobTiming(job) {
   return job.until === null ? null : { start: job.until - workDuration(job), end: job.until }
 }
 
+function recordStart(state, job, garageSlot) {
+  const cue = SHOW_START[job.stage]
+  if (!cue) return
+  const extra = job.stage === 'repair' ? { waitingSlot: job.waitingSlot, fromIntake: Boolean(job.atIntake) } :
+    job.stage === 'delivery' ? { garageSlot } : undefined
+  log(state, job.shop, job.customer + cue[0], VEHICLES[job.vehicle].name + ' · ' + jobTitle(job),
+    job.part ? 'service' : 'sales', showJob(job, cue[1], extra),
+    job.part || job.stage === 'delivery' ? jobBilling(job) : undefined)
+  delete job.atIntake
+  delete job.waitingSlot
+}
+
 function dispatch(state) {
   const occupancy = new Map()
+  const arrivals = []
   const queue = state.jobs.filter((job) => job.until === null && job.completed === null && job.ready <= state.tick)
   // Confirmed appointments take the next available compatible staff slot.
   queue.sort((a, b) => (a.appointment ?? Infinity) - (b.appointment ?? Infinity) || a.id - b.id)
@@ -570,6 +664,7 @@ function dispatch(state) {
     const slots = occupancy.get(key)
     const slot = job.stage === 'repair' && job.preferredBay !== undefined ? job.preferredBay : slots.indexOf(null)
     if (slots[slot] !== null) continue
+    let garageSlot
     if (job.stage === 'delivery') {
       if (job.appointment === undefined) {
         const tomorrow = state.tick + 1
@@ -582,6 +677,8 @@ function dispatch(state) {
         continue
       }
       state.vehicles[job.vehicle] -= 1
+      garageSlot = state.garage.indexOf(job.vehicle)
+      if (garageSlot >= 0) state.garage[garageSlot] = null
       job.promise ??= state.tick + stage.ticks + 1
     }
     if (job.stage === 'repair') {
@@ -598,15 +695,20 @@ function dispatch(state) {
     job.slot = slot
     job.until = state.tick + workDuration(job)
     slots[slot] = job
-    const cue = SHOW_START[job.stage]
-    if (cue) log(state, job.shop, job.customer + cue[0], VEHICLES[job.vehicle].name + ' · ' + jobTitle(job),
-      job.part ? 'service' : 'sales', showJob(job, cue[1]),
-      job.part || job.stage === 'delivery' ? jobBilling(job) : undefined)
+    if (job.stage === 'intake') arrivals.push(job)
+    else recordStart(state, job, garageSlot)
   }
+  for (const [shop, store] of Object.entries(state.stores)) {
+    if (store.capacity.repair) parkWaiting(state, shop, true)
+  }
+  for (const job of arrivals) recordStart(state, job)
 }
 
 function closeDay(state) {
-  coverCosts(state, fixedCost(state))
+  const dailyCharges = Object.values(state.stores).map((store) => charge(store.name + '固定开销', store.fixed))
+  coverCosts(state, -dailyCharges.reduce((sum, line) => sum + line.amount, 0))
+  log(state, 'hub', '第 ' + dayOf(state.tick - 1) + ' 日固定开销', '日终按门店扣款。', 'daily',
+    undefined, undefined, dailyCharges)
   state.reports.unshift({ ...state.today, day: dayOf(state.tick - 1), cash: state.cash })
   state.reports.length = Math.min(21, state.reports.length)
   state.today = statistics()
@@ -667,10 +769,13 @@ function openBranch(state, key) {
   state.cash -= offer.setup
   state.stores[key] = newStore(key, offer.name, offer.fixed,
     isRetail ? { sales: 1 } : { intake: 1, repair: 1 },
-    isRetail ? {} : { maintenance: 4, electric: 2, repair: 0 })
+    isRetail ? {} : { ...SERVICE_PARTS })
   seedShop(state, key, dayOf(state.tick), true)
   const first = state.jobs.find((job) => job.shop === key && job.stage === 'intake')
-  log(state, key, offer.type + '开业', offer.detail, 'milestone', first ? showJob(first, 'open') : { kind: 'open' })
+  const starterParts = isRetail ? [] : partsCharges(SERVICE_PARTS)
+  const spaceCost = offer.setup + starterParts.reduce((sum, line) => sum + line.amount, 0)
+  log(state, key, offer.type + '开业', offer.detail, 'milestone', first ? showJob(first, 'open') : { kind: 'open' },
+    undefined, [charge('店址与开店设备', spaceCost), ...starterParts])
   dispatch(state)
 }
 
@@ -745,7 +850,8 @@ export function act(state, action) {
       shop.fixed += 280
       shop.capacity[action.resource] += 1
       log(state, 'hub', label, '店里现在能多接待一辆车，每天开销增加 ¥280。', 'milestone',
-        { kind: 'upgrade', resource: action.resource, slot: shop.capacity[action.resource] - 1 })
+        { kind: 'upgrade', resource: action.resource, slot: shop.capacity[action.resource] - 1 }, undefined,
+        [charge(repair ? '维修台设备款' : '新增提车位费用', price)])
       dispatch(state)
     }
   } else {

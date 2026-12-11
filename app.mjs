@@ -2,10 +2,10 @@ import {
   BRANCHES, DAY_TICKS, MINUTES_PER_TICK, PARTS, SITES, TEAMS, TICK_MS,
   clockCredit, dayOf, expansion, fixedCost, jobBilling, jobStatus, jobTiming, jobTitle, moment, needsPart, openingCost, partOptions,
   scheduleChoices, timeOf, waitingForParts,
-} from './game.mjs?v=5'
-import { loadGame } from './storage.mjs?v=5'
+} from './game.mjs?v=6'
+import { loadGame } from './storage.mjs?v=6'
 import { drawMap } from './map.mjs?v=4'
-import { SCENE_HEIGHT, SCENE_WIDTH, clipFrame, describeScene, hasRoute, motionTitle, mountScene, replayable } from './scene.mjs?v=5'
+import { SCENE_HEIGHT, SCENE_WIDTH, clipFrame, describeScene, hasRoute, makeClip, motionTitle, mountScene, replayable } from './scene.mjs?v=6'
 import { VEHICLES, vehicleImage } from './vehicles.mjs?v=4'
 import { LESSONS, readLesson, saveLesson } from './tutorial.mjs?v=4'
 
@@ -23,9 +23,9 @@ let state
 let page = 'overview'
 let selectedShop = 'hub'
 let inspected = null
+let zoomedShop = null
 let clip = null
 let stopDrawing
-let lastTransfer
 let catchUp
 let pendingRequests = 0
 let requestQueue = Promise.resolve()
@@ -120,7 +120,7 @@ function openShop() {
     <div class="setup-step">
       <h3><span>2</span> 选择接待能力</h3>
       <div class="choices teams">${teams}</div>
-      <p class="subtle setup-info">开业自带 2 台能卖的车，以及提车区、维修台和常用零件。</p>
+      <p class="subtle setup-info">开业各进 1 台。轩逸家族 ${money(VEHICLES.sylphy.cost)}，N7 ${money(VEHICLES.n7.cost)}。</p>
     </div>
     <div class="opening-total"><span>开店要花</span><strong>${money(cost)}</strong></div>
     <div class="opening-total remaining"><span>开业后可用资金</span><b>${money(state.cash - cost)}</b></div>
@@ -190,10 +190,10 @@ function modelDetails(id) {
   const vehicle = VEHICLES[id]
   const stock = state.vehicles[id]
   const arrival = state.shipments.find((item) => item.vehicle === id)
-  const inventory = `<p class="desk-intro">${selectedShop === 'hub' ? '店里' : '首店'}有 ${stock} 台可卖。${arrival ?
+  const inventory = `<p class="desk-intro">${selectedShop === 'hub' ? '待售车库' : '首店车库'}库存 ${stock} 台 · 进一台花 ${money(vehicle.cost)}。${arrival ?
     '还有一台预计 ' + moment(arrival.eta) + ' 到店。' : ''}</p>`
   const purchase = selectedShop === 'hub' && !arrival ?
-    action('stock', '进一台车 · ' + money(vehicle.cost), 'data-vehicle="' + id + '"', 'primary') : ''
+    action('stock', '进一台', 'data-vehicle="' + id + '"', 'primary') : ''
   return sheet(vehicle.name, vehicle.power + ' · ' + vehicle.shape,
     '<div class="model-portrait">' + modelPhoto(id) + '</div>' + inventory + purchase +
     '<div><button type="button" class="button sheet-link" data-inspect="cars">查看全部车型</button></div>')
@@ -289,30 +289,59 @@ function eventList(events) {
   return '<ol class="event-list">' + events.map((event) => `
     <li class="event ${event.type}">
       <i aria-hidden="true"></i>
-      <div><time>${moment(event.tick)} · ${labels[event.shop]}</time>
-      <b>${event.title}</b><p>${event.detail}</p>${paymentSummary(event.payment)}
+      <div><time>${event.type==='daily' ? '第 '+dayOf(event.tick-1)+' 日 17:00 · 各门店' : moment(event.tick)+' · '+labels[event.shop]}</time>
+      <b>${event.title}</b><p>${event.detail}</p>${eventMoney(event)}
       ${replayable(event) ? `<button type="button" class="text-button" data-replay="${event.id}">回放 ▷</button>` : ''}</div>
     </li>`).join('') + '</ol>'
 }
 
-function supplies(header = true) {
+function eventMoney(event) {
+  const lines = (event.cashLines ?? []).map(({label, amount}) => ({
+    label: amount ? '扣款 · ' + label : label,
+    value: (amount ? '−' : '') + money(Math.abs(amount)),
+    tone: amount ? 'debit' : '',
+  }))
+  const payment = event.payment
+  if (payment) {
+    const paid = Number.isFinite(payment.received)
+    const costWasPaid = paid || ['deliveryStart','repairStart'].includes(event.visual?.kind)
+    lines.push({
+      label: payment.range ? '预计收款 · 顾客付款' : '收款 · 顾客付款',
+      value: paid ? (payment.received ? '+' : '') + money(payment.received) : receiptLabel(payment).replace(/^预计收款 /, ''),
+      tone: paid && payment.received ? 'credit' : '',
+    }, {
+      label: (payment.service ? '本单零件成本' : '本单进车成本') + (costWasPaid ? '（此前已付）' : ''),
+      value: money(payment.itemCost),
+      tone: '',
+    })
+    if (payment.service) lines.push({
+      label: '本单运费' + (payment.shippingFee ? '（已扣）' : ''),
+      value: payment.shippingFee === null ? '旧记录缺少金额' : money(payment.shippingFee),
+      tone: '',
+    })
+  }
+  if (!lines.length) return ''
+  return `<dl class="event-money" aria-label="本事件的收付款和费用">${lines.map(({label,value,tone}) =>
+    `<div><dt>${label}</dt><dd class="${tone}">${value}</dd></div>`).join('')}</dl>`
+}
+
+function inventory(kind, header = false) {
   const shop = state.stores[selectedShop]
   if (!shop) return ''
-  const inTransit = state.shipments.filter(({ shop: destination }) => destination === shop.id)
-  const rows = []
-  if (shop.id === 'hub') {
-    for (const [key, car] of Object.entries(VEHICLES)) {
-      rows.push(`<li><span>${car.name}<small>能卖的车</small></span><b>${state.vehicles[key]} 台</b>
-        ${action('stock', '进一台', 'data-vehicle="' + key + '"', 'small')}</li>`)
-    }
-  }
-  for (const [key, quantity] of Object.entries(shop.parts)) {
-    rows.push(`<li><span>${PARTS[key].name}<small>店里可用</small></span><b>${quantity} 件</b></li>`)
-  }
-  const content = `${rows.length ? '<ul class="supply-list">' + rows.join('') + '</ul>' : '<p class="quiet">首店负责备车，顾客去那里提车。</p>'}
-    ${inTransit.length ? '<ul class="transit-list">' + inTransit.map((item) =>
-      '<li>' + (item.vehicle ? VEHICLES[item.vehicle].name : PARTS[item.part].name) + ' · ' + moment(item.eta) + ' 到店</li>').join('') + '</ul>' : ''}`
-  return header ? `<section class="content-card"><div class="section-head"><h2>店里有货和正在送的货</h2><span>${labels[shop.id]}</span></div>${content}</section>` : content
+  const garage = kind === 'garage'
+  const inTransit = state.shipments.filter(({ shop: destination, vehicle }) => destination === shop.id && Boolean(vehicle) === garage)
+  const rows = garage ? Object.entries(VEHICLES).map(([key, car]) => {
+    const arrival = inTransit.find((item) => item.vehicle === key)
+    return `<li><span>${car.name}<small>进一台花 ${money(car.cost)}</small></span><b>${state.vehicles[key]} 台</b>
+      ${arrival ? '<small>有车在路上</small>' : action('stock', '进一台',
+        'data-vehicle="' + key + '" aria-label="进一台' + car.name + '，' + money(car.cost) + '"', 'small')}</li>`
+  }) : Object.entries(shop.parts).map(([key, quantity]) => `<li>
+    <span>${PARTS[key].name}<small>采购价 ${money(PARTS[key].cost)} / 件</small></span><b>${quantity} 件</b></li>`)
+  const content = `<ul class="supply-list">${rows.join('')}</ul>
+    ${inTransit.length ? '<ul class="transit-list" aria-label="正在送到店里的货">' + inTransit.map((item) =>
+      '<li>' + (garage ? VEHICLES[item.vehicle].name + ' · 1 台' : PARTS[item.part].name + ' · ' + (item.amount ?? 1) + ' 件') +
+      ' · ' + moment(item.eta) + ' 到店</li>').join('') + '</ul>' : ''}`
+  return header ? `<section class="content-card"><div class="section-head"><h2>${garage?'待售车库':'零件库'}</h2></div>${content}</section>` : content
 }
 
 function policyToggle(key, title, detail, disabled = false) {
@@ -331,7 +360,14 @@ function management() {
 }
 
 function fieldDetails(model) {
-  if (!inspected) return ''
+  if (!inspected) {
+    const recent = state.events.filter((event) => event.shop === selectedShop).slice(0, 3)
+    return `<section class="desk" aria-labelledby="shop-info"><h2 id="shop-info">门店近况</h2>
+      <p class="desk-intro">点场景里的车辆或区域查看详情。</p>
+      ` + (model.layout.garage ? '<button type="button" class="button" data-inspect="garage">待售车库</button>' : '') +
+      (model.layout.parts ? '<button type="button" class="button" data-inspect="parts">零件库</button>' : '') +
+      eventList(recent) + '<button type="button" class="text-button" data-page="records">查看经营记录 ↗</button></section>'
+  }
   const { jobs } = model
   if (inspected.startsWith('job:')) {
     return jobSheet(state.jobs.find(({id})=>id===Number(inspected.split(':')[1])))
@@ -348,7 +384,8 @@ function fieldDetails(model) {
       groupJobs(jobs.filter(({stage})=>stage==='delivery'),'现在没有人来提车。') +
       action('upgrade', '加一个提车位 · ' + money(20_000), 'data-shop="hub" data-resource="delivery"', 'sheet-link'))
   }
-  if (inspected === 'parts') return sheet('零件库', '这里能看店里有哪些零件，以及新车和零件什么时候送来。', supplies(false))
+  if (inspected === 'garage') return sheet('待售车库', '查看库存、单车进价和到车时间。', inventory('garage'))
+  if (inspected === 'parts') return sheet('零件库', '查看店里的零件和预计送到时间。', inventory('parts'))
   if (inspected === 'staff') return sheet('交给店员做', '开启后，店员会按下面的安排自动处理，包括你离开的时候。', management())
   const bay = inspected.startsWith('bay:') ? Number(inspected.split(':')[1]) : null
   const repair = jobs.filter((job)=>job.stage==='intake'||(job.stage==='repair'&&job.until===null))
@@ -407,34 +444,39 @@ function tutorialBand() {
 function overview(model) {
   const panel = model.open ? fieldDetails(model) : openShop()
   const title = model.open ? state.stores[selectedShop].name : '开起第一家店'
+  const zoomed = model.open && zoomedShop === selectedShop
   const affordance = { hub: '点车辆、维修台或零件库，看看可以做什么', retail: '点展车查看车型，点顾客安排试驾', service: '点车辆看维修进度，点空维修台安排车辆' }
-  const markers = model.targets.map(({key,label,name,status,x,y,repair})=>`
+  const markers = model.targets.map(({key,label,name,status,x,y,repair,secondary})=>`
     <button type="button" data-inspect="${key}" aria-label="${name}" aria-pressed="${inspected===key}"
       ${repair?'data-repair':''}
-      class="scene-spot ${status} ${label?'labelled':''} ${selectedShop==='hub' && ((lesson===1 && key==='sales') || (lesson===2 && repair) || (lesson===3 && key==='parts'))?'guided-target':''}"
+      class="scene-spot ${status} ${label?'labelled':''} ${secondary?'secondary-spot':''} ${selectedShop==='hub' && ((lesson===1 && key==='sales') || (lesson===2 && repair) || (lesson===3 && key==='parts'))?'guided-target':''}"
       style="--x:${x}%;--y:${y}%">
       ${label ? '<span>' + label + '</span>' : ''}
     </button>`).join('')
-  return `<section class="stage-card ${panel?'has-sheet':''}" aria-labelledby="stage-name">
+  return `<section class="stage-card" aria-labelledby="stage-name">
     ${tutorialBand()}
     <div class="stage-layout">
     <div class="shop-stage">
-      <div class="shop-world">
-        <canvas id="shop-scene" width="${SCENE_WIDTH*2}" height="${SCENE_HEIGHT*2}" aria-hidden="true"></canvas>
-        <div class="scene-spots">${markers}</div>
+      <div class="shop-camera${zoomed ? ' zoomed' : ''}" data-shop="${selectedShop}"${zoomed ? ' tabindex="0" aria-label="门店画面，可滚动查看"' : ''}>
+        <div class="shop-world">
+          <canvas id="shop-scene" width="${SCENE_WIDTH*2}" height="${SCENE_HEIGHT*2}" aria-hidden="true"></canvas>
+          <div class="scene-spots">${markers}</div>
+        </div>
       </div>
       <div class="stage-title">
         <h1 id="stage-name">${title}</h1>
         <p>${model.open ? affordance[model.id] : '先选店址，决定能同时接待多少辆车'}</p>
       </div>
       <div class="motion-caption" data-playing hidden role="status"></div>
+      ${model.open ? `<button type="button" class="button scene-zoom" data-zoom aria-pressed="${zoomed}">${zoomed ? '恢复全景' : '放大画面'}</button>` : ''}
     </div>
-    ${panel ? '<div class="stage-sheet">' + panel + '</div>' : ''}
+    <aside class="stage-sheet" data-panel="${selectedShop}:${inspected ?? 'overview'}" aria-label="门店信息">${panel}</aside>
     </div>
     ${model.open ? '<div class="stage-footer">' + statusRibbon() + operatingClock() + '</div>' : ''}
   </section>
   ${model.open ? `<details class="floor-details"><summary>看店里的业务和库存</summary>
-    <div class="lower-grid">${queue()}${supplies()}</div>
+    <div class="lower-grid">${queue()}${model.layout.parts?inventory('parts',true):''}
+      ${model.layout.garage?inventory('garage',true):''}</div>
   </details>` : ''}`
 }
 
@@ -507,8 +549,17 @@ function guide() {
   </div>`
 }
 
-function play(events, replay = false) {
-  if (events.length) clip = { events, start: performance.now(), replay, page, shop: selectedShop }
+function play(events, replay = false, previous = null) {
+  if (!events.length) return
+  const now = performance.now()
+  const model = page === 'overview' ? describeScene(state,selectedShop) : null
+  const steps = makeClip(events,replay,model,previous)
+  if (!replay && !clip?.replay && clip?.shop===selectedShop && clip.page===page && clipFrame(clip,now)) {
+    clip.steps.push(...steps)
+  } else {
+    clip = { steps, start: now, replay, page, shop: selectedShop }
+    if (state.paused && !replay) clip.pausedAt = now
+  }
 }
 
 function viewEvent(event) {
@@ -546,7 +597,7 @@ function mountMap(canvas, film, reduced) {
       drawMap(canvas, state, selectedShop, frame, tick)
       if (frame?.event.id !== label) { label = frame?.event.id; frameLabel(frame) }
     }
-    if (frame || moving) raf = requestAnimationFrame(draw)
+    if ((frame && film.pausedAt === undefined) || moving) raf = requestAnimationFrame(draw)
   }
   draw(performance.now())
   return () => cancelAnimationFrame(raf)
@@ -576,6 +627,10 @@ function render() {
   const focused = document.activeElement
   const keepFocus = focused instanceof HTMLButtonElement && view.contains(focused) ? { ...focused.dataset } : null
   const detailOpen = view.querySelector('.floor-details')?.open
+  const oldPanel = view.querySelector('.stage-sheet')
+  const oldCamera = view.querySelector('.shop-camera.zoomed')
+  const cameraPosition = oldCamera ? [oldCamera.scrollLeft, oldCamera.scrollTop] : null
+  const scroll = oldPanel?.firstElementChild.scrollTop
   navigation.querySelectorAll('[data-page]').forEach((tab) => {
     if (tab.dataset.page === page) tab.setAttribute('aria-current', 'page')
     else tab.removeAttribute('aria-current')
@@ -587,13 +642,20 @@ function render() {
   view.innerHTML = model ? overview(model) : page === 'network' ? network() : page === 'records' ? records() : guide()
   updateClock()
   view.setAttribute('aria-busy', 'false')
+  const newPanel = view.querySelector('.stage-sheet')
+  const camera = view.querySelector('.shop-camera.zoomed')
+  if (camera) {
+    if (oldCamera?.dataset.shop === camera.dataset.shop) camera.scrollTo(...cameraPosition)
+    else camera.scrollLeft = (camera.scrollWidth-camera.clientWidth)/2
+  }
+  if (oldPanel && newPanel?.dataset.panel === oldPanel.dataset.panel) newPanel.firstElementChild.scrollTop = scroll
   if (detailOpen && view.querySelector('.floor-details')) view.querySelector('.floor-details').open = true
   const film = clip?.page===page && clip?.shop===selectedShop ? clip : null
   const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches
   if (model) stopDrawing = mountScene(view.querySelector('#shop-scene'), model, film, frameLabel, reduced)
   else if (page === 'network') stopDrawing = mountMap(view.querySelector('#network-map'), film, reduced)
   if (reduced && film && clipFrame(film, performance.now())) {
-    frameLabel({ event: film.events.at(-1), replay: film.replay })
+    frameLabel({ event: film.steps.at(-1).event, replay: film.replay })
   }
   if (keepFocus) {
     const target = [...view.querySelectorAll('button')].find((button) =>
@@ -610,22 +672,8 @@ function showNewBusiness(previous, result) {
     if (route) play([route])
     return
   }
-  const here = fresh.filter(({shop})=>shop===selectedShop)
-  const opening = here.find(({visual})=>visual.kind==='open')
-  const expansion = here.find(({visual})=>visual.kind==='upgrade')
-  if (opening || expansion) {
-    play([opening ?? expansion])
-    return
-  }
-  const focused = here.filter(({visual})=>lastTransfer!==undefined && visual.job===lastTransfer &&
-    ['partsArrive','repairStart','repairDone'].includes(visual.kind)).reverse()
-  if (focused.length) {
-    play(focused.slice(0,2))
-    if (focused.some(({visual})=>visual.kind==='repairDone')) lastTransfer = undefined
-    return
-  }
-  const visible = here.filter(({visual})=>!['partsSent','handoff'].includes(visual.kind)).reverse()
-  if (visible.length) play(visible.slice(0,2))
+  const visible = fresh.filter(({shop,visual})=>shop===selectedShop && !['partsSent','handoff'].includes(visual.kind)).reverse()
+  if (visible.length) play(visible,false,describeScene(previous,selectedShop))
 }
 
 async function performRequest(nextAction) {
@@ -633,6 +681,14 @@ async function performRequest(nextAction) {
     const previous = state
     const result = await loadGame(nextAction)
     state = result.state
+    if (clip && !clip.replay && previous?.paused !== state.paused) {
+      const now = performance.now()
+      if (state.paused) clip.pausedAt = now
+      else if (clip.pausedAt !== undefined) {
+        clip.start += now - clip.pausedAt
+        delete clip.pausedAt
+      }
+    }
     if (!previous) lesson = readLesson(state.opened)
     else if (!previous.opened && state.opened && lesson === 0) changeLesson(1)
     if (result.catchUp) catchUp = result.catchUp
@@ -647,7 +703,6 @@ async function performRequest(nextAction) {
         showMessage(labels[nextAction.shop] + '已开业')
       }
       if (nextAction.type === 'part') {
-        lastTransfer = nextAction.job
         showMessage('已安排送零件，店员会通知车主取车时间')
       }
       if (nextAction.type === 'schedule') showMessage('已约好 ' + moment(nextAction.at))
@@ -747,6 +802,9 @@ document.addEventListener('click', (event) => {
     if (state.stores[selectedShop] || selectedShop==='hub') page='overview'
     render()
     if (page==='overview') window.scrollTo({ top: 0 })
+  } else if (data.zoom !== undefined) {
+    zoomedShop = zoomedShop === selectedShop ? null : selectedShop
+    render()
   } else if (data.inspect) {
     setInspection(data.inspect==='close' || data.inspect===inspected ? null : data.inspect)
   } else if (data.replay) {
