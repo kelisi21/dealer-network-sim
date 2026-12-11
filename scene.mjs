@@ -1,4 +1,4 @@
-import { dayOf, jobsInSlots, jobStatus, needsPart } from './game.mjs?v=6'
+import { dayOf, jobsInSlots, jobStatus, needsPart } from './game.mjs?v=7'
 import { projectAt } from './camera.mjs?v=4'
 import { MODELS, NEW_ENERGY_MODELS, VEHICLES, vehicleImage } from './vehicles.mjs?v=4'
 import { SCENE_WIDTH, SCENE_HEIGHT, SHOPS, followPath, parkedHeading, shopMotion } from './shop-layout.mjs?v=6'
@@ -378,7 +378,7 @@ export function describeScene(state, id) {
       if (!vehicle) continue
       const position = layout.garage.spaces[slot]
       parked.push({ slot, vehicle, position })
-      targets.push(target(layout,'model:'+vehicle,position,'', '待售车库 '+(slot+1)+' 号位 '+VEHICLES[vehicle].name,'',22))
+      targets.push(target(layout,'garage:'+vehicle,position,'', '待售车库 '+(slot+1)+' 号位 '+VEHICLES[vehicle].name,'',22))
     }
     if (total > parked.length) targets.push(target(layout,'garage',layout.garage.covered,'车库内侧 · '+(total-parked.length)+' 台',
       '查看车库内侧停放的车辆','',41))

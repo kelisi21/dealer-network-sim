@@ -1,13 +1,13 @@
 import {
   BRANCHES, DAY_TICKS, MINUTES_PER_TICK, PARTS, SITES, TEAMS, TICK_MS,
-  clockCredit, dayOf, expansion, fixedCost, jobBilling, jobStatus, jobTiming, jobTitle, moment, needsPart, openingCost, partOptions,
+  clockCredit, dayOf, expansion, fixedCost, jobAppointments, jobBilling, jobStatus, jobTiming, jobTitle, moment, needsPart, openingCost, partOptions,
   scheduleChoices, timeOf, waitingForParts,
-} from './game.mjs?v=6'
-import { loadGame } from './storage.mjs?v=6'
+} from './game.mjs?v=7'
+import { loadGame } from './storage.mjs?v=7'
 import { drawMap } from './map.mjs?v=4'
-import { SCENE_HEIGHT, SCENE_WIDTH, clipFrame, describeScene, hasRoute, makeClip, motionTitle, mountScene, replayable } from './scene.mjs?v=6'
+import { SCENE_HEIGHT, SCENE_WIDTH, clipFrame, describeScene, hasRoute, makeClip, motionTitle, mountScene, replayable } from './scene.mjs?v=7'
 import { VEHICLES, vehicleImage } from './vehicles.mjs?v=4'
-import { LESSONS, readLesson, saveLesson } from './tutorial.mjs?v=4'
+import { LESSONS, readLesson, saveLesson } from './tutorial.mjs?v=7'
 
 const view = document.querySelector('#view')
 const clock = document.querySelector('#clock')
@@ -23,6 +23,7 @@ let state
 let page = 'overview'
 let selectedShop = 'hub'
 let inspected = null
+let editingAppointment = null
 let zoomedShop = null
 let clip = null
 let stopDrawing
@@ -43,24 +44,12 @@ function receiptLabel({ range, received }, ifSold = false) {
   return (ifSold ? '卖出后预计收款 ' : '预计收款 ') + money(low) + '–' + money(high)
 }
 
-function paymentSummary(payment, { ifSold = false, chooseShipping = false } = {}) {
-  if (!payment) return ''
-  const cost = (payment.service ? '零件成本 ' : '进车成本 ') + money(payment.itemCost)
-  const fee = chooseShipping ? '运费按送货方式另计' :
-    payment.shippingFee === null ? '旧记录缺少运费' :
-    payment.shippingFee ? '加急运费 ' + money(payment.shippingFee) : payment.service ? '运费 ' + money(0) : ''
-  const paid = Number.isFinite(payment.received)
-  return `<span class="payment-summary">
-    <span class="payment-badge${paid ? ' paid' : ''}">${receiptLabel(payment, ifSold)}</span>
-    <small class="payment-costs">${cost}${fee ? ' · ' + fee : ''}</small>
-  </span>`
-}
-
 function jobPayment(job) {
-  return paymentSummary(jobBilling(job), {
-    ifSold: ['lead', 'test'].includes(job.stage),
-    chooseShipping: needsPart(state, job),
-  })
+  const payment = jobBilling(job)
+  if (!payment) return ''
+  const ifSold = ['lead', 'test'].includes(job.stage)
+  const paid = Number.isFinite(payment.received)
+  return `<span class="payment-badge${paid ? ' paid' : ''}">${receiptLabel(payment, ifSold)}</span>`
 }
 
 function showMessage(text) {
@@ -120,7 +109,7 @@ function openShop() {
     <div class="setup-step">
       <h3><span>2</span> 选择接待能力</h3>
       <div class="choices teams">${teams}</div>
-      <p class="subtle setup-info">开业各进 1 台。轩逸家族 ${money(VEHICLES.sylphy.cost)}，N7 ${money(VEHICLES.n7.cost)}。</p>
+      <p class="subtle setup-info">开业后，待售车库各有 1 台轩逸家族和 N7。</p>
     </div>
     <div class="opening-total"><span>开店要花</span><strong>${money(cost)}</strong></div>
     <div class="opening-total remaining"><span>开业后可用资金</span><b>${money(state.cash - cost)}</b></div>
@@ -178,7 +167,7 @@ function modelPhoto(id) {
 }
 
 function vehicleCatalog() {
-  return sheet('店里有哪些车', '点一款车看外观、动力类型和库存。',
+  return sheet('店里有哪些车', '点一款车看外观和动力类型。',
     '<div class="model-grid">' + Object.entries(VEHICLES).map(([id, vehicle]) => `
       <button type="button" class="model-card" data-inspect="model:${id}">
         <img class="vehicle-photo" src="${vehicleImage(id)}" alt="" decoding="async">
@@ -186,71 +175,49 @@ function vehicleCatalog() {
       </button>`).join('') + '</div>')
 }
 
-function modelDetails(id) {
+function modelDetails(id, inGarage = false) {
   const vehicle = VEHICLES[id]
+  const portrait = '<div class="model-portrait">' + modelPhoto(id) + '</div>'
+  if (!inGarage) {
+    const garage = selectedShop === 'hub' ? 'data-inspect="garage"' : 'data-enter="hub" data-inspect="garage"'
+    return sheet(vehicle.name, vehicle.power + ' · ' + vehicle.shape,
+      portrait + '<button type="button" class="button sheet-link" ' + garage + '>前往待售车库</button>')
+  }
   const stock = state.vehicles[id]
   const arrival = state.shipments.find((item) => item.vehicle === id)
-  const inventory = `<p class="desk-intro">${selectedShop === 'hub' ? '待售车库' : '首店车库'}库存 ${stock} 台 · 进一台花 ${money(vehicle.cost)}。${arrival ?
+  const inventory = `<p class="desk-intro">库存 ${stock} 台 · 进一台花 ${money(vehicle.cost)}。${arrival ?
     '还有一台预计 ' + moment(arrival.eta) + ' 到店。' : ''}</p>`
-  const purchase = selectedShop === 'hub' && !arrival ?
+  const purchase = !arrival ?
     action('stock', '进一台', 'data-vehicle="' + id + '"', 'primary') : ''
-  return sheet(vehicle.name, vehicle.power + ' · ' + vehicle.shape,
-    '<div class="model-portrait">' + modelPhoto(id) + '</div>' + inventory + purchase +
-    '<div><button type="button" class="button sheet-link" data-inspect="cars">查看全部车型</button></div>')
+  return sheet('待售车库 · ' + vehicle.name, vehicle.power + ' · ' + vehicle.shape,
+    portrait + inventory + purchase +
+    '<div><button type="button" class="button sheet-link" data-inspect="garage">返回待售车库</button></div>')
 }
 
 function jobSheet(job) {
   if (!job) return sheet('车辆详情', '', '<p class="quiet">这笔业务已结束，可以在经营记录查看。</p>')
   const status = jobStatus(state, job)
   const leadOrTest = ['lead', 'test'].includes(job.stage)
-  const planned = job.appointment !== undefined && job.completed === null ?
-    '<p class="desk-intro">已约 ' + moment(job.appointment) + (leadOrTest?' 试驾':' 开始提车检查') + '</p>' : ''
-  const estimate = job.promise !== undefined && job.completed === null ?
-    '<p class="desk-intro">约 ' + moment(job.promise) + ' 取车</p>' : ''
   const timing = jobTiming(job)
   const work = timing ? `<div class="work-progress">
-    <p>这一步预计 ${moment(timing.end)} 做完</p>
+    <p>本步骤还剩 <b data-work-end="${timing.end}"></b><small>（现实时间）</small></p>
     ${progressMeter('当前办理进度', timing.start, timing.end)}
   </div>` : ''
-  let choices = ''
-  if (needsPart(state, job)) {
-    choices = `<p class="quiet">缺少${PARTS[job.part].name}。零件送到后，技师才能开工。</p>
-      <div class="decision-options">${partOptions(state, job).map((option) =>
-      action('part', `<span>${option.label}</span><span class="job-summary">
-        <small>${moment(state.tick + option.ticks)} 到店</small>
-        <small>${option.id === 'supplier' ? '支付零件款 ' + money(option.cost) :
-          option.shippingFee ? '另付加急运费 ' + money(option.shippingFee) : '免运费'}</small></span>`,
-        'data-job="' + job.id + '" data-method="' + option.id + '"', 'decision-option')).join('')}</div>`
-  } else if (job.eta !== null) {
-    const route = state.events.find((event)=>event.visual?.job===job.id && event.visual.kind==='partsSent' && hasRoute(event))
-    choices = '<p class="quiet">零件预计 ' + moment(job.eta) + ' 送到。</p>' +
-      (route ? `<button type="button" class="button sheet-link" data-replay="${route.id}">看零件送到哪了 ↗</button>` : '')
-  } else {
-    const times = scheduleChoices(state, job)
-    if (times.length) {
-      choices = `<div class="decision-options">${times.map((at) =>
-        action('schedule', (leadOrTest ? '选试驾时间 ' : '选提车检查时间 ') + moment(at),
-          'data-job="' + job.id + '" data-at="' + at + '"')).join('')}</div>`
-    }
-  }
-  if (job.preferredBay !== undefined && job.completed === null && job.until === null && job.part) {
-    choices += '<p class="desk-intro">安排在 ' + (job.preferredBay + 1) + ' 号维修台</p>'
+  let link = ''
+  if (needsPart(state, job) || job.eta !== null) {
+    link = `<button type="button" class="text-button" data-inspect="parts:${job.id}">前往零件库</button>`
   }
   if (job.stage === 'delivery' && job.completed === null && !timing && !state.vehicles[job.vehicle]) {
-    choices += `<p class="quiet">店里还没有这款车。你可以自己进货，也可以在「交给店员做」里开启自动买车。</p>
-      <button type="button" class="button sheet-link" data-inspect="model:${job.vehicle}">查看这款车的库存</button>`
-  }
-  if (job.stage === 'intake' && !timing && job.ready > state.tick) {
-    choices += '<p class="quiet">车主已约 ' + moment(job.ready) + ' 到店登记。</p>'
+    link = `<button type="button" class="text-button" data-inspect="garage:${job.vehicle}">前往待售车库</button>`
   }
   if (job.completed !== null) {
     const event = state.events.find((entry) => entry.visual?.job === job.id && replayable(entry))
-    if (event) choices += `<button type="button" class="button sheet-link" data-replay="${event.id}">回看办理过程 ▷</button>`
+    if (event) link = `<button type="button" class="text-button" data-replay="${event.id}">回看办理过程 ▷</button>`
   }
   return sheet(job.customer, (job.part?VEHICLES[job.vehicle].name+' · ':'') + jobTitle(job) + ' · ' + status,
-    '<div class="model-portrait job-portrait">' + modelPhoto(job.vehicle) + '</div>' +
+    link + '<div class="model-portrait job-portrait">' + modelPhoto(job.vehicle) + '</div>' +
     (leadOrTest ? '<p class="desk-intro">试驾免费。</p>' : '') +
-    '<div class="payment-details">' + jobPayment(job) + '</div>' + planned + estimate + work + choices)
+    '<div class="payment-details">' + jobPayment(job) + '</div>' + work)
 }
 
 function milestones() {
@@ -277,20 +244,18 @@ function queue() {
     <div class="section-head"><h2>正在办理和等候的事</h2><span>${labels[shop.id]} · ${jobs.length} 笔</span></div>
     ${jobs.length ? `<ul class="job-list">${jobs.slice(0, 9).map((job) => `<li>
       <div><b>${jobTitle(job)}</b><small>${job.customer}${job.benefit ? ' · ' + job.benefit : ''}</small></div>
-      <div class="job-next"><span>${jobStatus(state, job)}</span>
-        ${jobPayment(job)}
-        <small>${job.eta !== null ? moment(job.eta) + ' 零件到店' : job.promise !== undefined ? moment(job.promise) + ' 取车' : ''}</small></div>
+      <div class="job-next"><span>${jobStatus(state, job)}</span>${jobPayment(job)}</div>
     </li>`).join('')}</ul>` : '<p class="quiet">当前预约已处理。营业时间推进后会有新业务。</p>'}
   </section>`
 }
 
-function eventList(events) {
+function eventList(events, { detailed = true } = {}) {
   if (!events.length) return '<p class="quiet">开业后，这里会记下顾客提车、修好取车和零件送到的时间。</p>'
   return '<ol class="event-list">' + events.map((event) => `
     <li class="event ${event.type}">
       <i aria-hidden="true"></i>
       <div><time>${event.type==='daily' ? '第 '+dayOf(event.tick-1)+' 日 17:00 · 各门店' : moment(event.tick)+' · '+labels[event.shop]}</time>
-      <b>${event.title}</b><p>${event.detail}</p>${eventMoney(event)}
+      <b>${event.title}</b>${detailed ? '<p>' + event.detail + '</p>' + eventMoney(event) : ''}
       ${replayable(event) ? `<button type="button" class="text-button" data-replay="${event.id}">回放 ▷</button>` : ''}</div>
     </li>`).join('') + '</ol>'
 }
@@ -309,12 +274,12 @@ function eventMoney(event) {
       label: payment.range ? '预计收款 · 顾客付款' : '收款 · 顾客付款',
       value: paid ? (payment.received ? '+' : '') + money(payment.received) : receiptLabel(payment).replace(/^预计收款 /, ''),
       tone: paid && payment.received ? 'credit' : '',
-    }, {
-      label: (payment.service ? '本单零件成本' : '本单进车成本') + (costWasPaid ? '（此前已付）' : ''),
-      value: money(payment.itemCost),
-      tone: '',
     })
     if (payment.service) lines.push({
+      label: '本单零件成本' + (costWasPaid ? '（此前已付）' : ''),
+      value: money(payment.itemCost),
+      tone: '',
+    }, {
       label: '本单运费' + (payment.shippingFee ? '（已扣）' : ''),
       value: payment.shippingFee === null ? '旧记录缺少金额' : money(payment.shippingFee),
       tone: '',
@@ -329,7 +294,8 @@ function inventory(kind, header = false) {
   const shop = state.stores[selectedShop]
   if (!shop) return ''
   const garage = kind === 'garage'
-  const inTransit = state.shipments.filter(({ shop: destination, vehicle }) => destination === shop.id && Boolean(vehicle) === garage)
+  const inTransit = state.shipments.filter(({ shop: destination, vehicle, jobId }) =>
+    destination === shop.id && Boolean(vehicle) === garage && !jobId)
   const rows = garage ? Object.entries(VEHICLES).map(([key, car]) => {
     const arrival = inTransit.find((item) => item.vehicle === key)
     return `<li><span>${car.name}<small>进一台花 ${money(car.cost)}</small></span><b>${state.vehicles[key]} 台</b>
@@ -342,6 +308,35 @@ function inventory(kind, header = false) {
       '<li>' + (garage ? VEHICLES[item.vehicle].name + ' · 1 台' : PARTS[item.part].name + ' · ' + (item.amount ?? 1) + ' 件') +
       ' · ' + moment(item.eta) + ' 到店</li>').join('') + '</ul>' : ''}`
   return header ? `<section class="content-card"><div class="section-head"><h2>${garage?'待售车库':'零件库'}</h2></div>${content}</section>` : content
+}
+
+function partsSheet(jobs, jobId) {
+  if (jobId !== undefined) {
+    const job = jobs.find(({ id }) => id === jobId)
+    const back = '<button type="button" class="button sheet-link" data-inspect="parts">返回零件库</button>'
+    if (!job) return sheet('零件库', '这笔送件已结束。', back)
+    const part = PARTS[job.part]
+    const detail = job.customer + ' · ' + part.name
+    if (needsPart(state, job)) {
+      return sheet('零件库 · 安排送件', detail,
+        `<div class="decision-options">${partOptions(state, job).map((option) =>
+          action('part', `<span>${option.label}</span><span class="job-summary">
+            <small>${moment(state.tick + option.ticks)} 到店</small>
+            <small>${option.id === 'supplier' ? '支付零件款 ' + money(option.cost) :
+              option.shippingFee ? '另付加急运费 ' + money(option.shippingFee) : '免运费'}</small></span>`,
+            'data-job="' + job.id + '" data-method="' + option.id + '"', 'decision-option')).join('')}</div>` + back)
+    }
+    if (job.eta === null) return sheet('零件库', detail, '<p class="quiet">这辆车的零件已备齐。</p>' + back)
+    const route = state.events.find((event) => event.visual?.job === job.id && event.visual.kind === 'partsSent' && hasRoute(event))
+    return sheet('零件库 · 零件在路上', detail, `<p class="quiet">预计 ${moment(job.eta)} 到店。</p>` +
+      (route ? `<button type="button" class="button sheet-link" data-replay="${route.id}">查看送件路线</button> ` : '') + back)
+  }
+  const requests = jobs.filter((job) => needsPart(state, job) || job.eta !== null)
+  const list = requests.length ? '<h3 class="parts-queue-title">需要零件的车辆</h3><div class="sheet-list">' + requests.map((job) =>
+    `<button type="button" class="button sheet-item" data-inspect="parts:${job.id}">
+      <span><b>${job.customer}</b><small>${PARTS[job.part].name}</small></span><span>${job.eta === null ? '安排送件' : '查看到货'}</span>
+    </button>`).join('') + '</div>' : ''
+  return sheet('零件库', '查看库存、补货和送件。', inventory('parts') + list)
 }
 
 function policyToggle(key, title, detail, disabled = false) {
@@ -366,7 +361,7 @@ function fieldDetails(model) {
       <p class="desk-intro">点场景里的车辆或区域查看详情。</p>
       ` + (model.layout.garage ? '<button type="button" class="button" data-inspect="garage">待售车库</button>' : '') +
       (model.layout.parts ? '<button type="button" class="button" data-inspect="parts">零件库</button>' : '') +
-      eventList(recent) + '<button type="button" class="text-button" data-page="records">查看经营记录 ↗</button></section>'
+      eventList(recent, { detailed: false }) + '<button type="button" class="text-button" data-page="records">查看经营记录 ↗</button></section>'
   }
   const { jobs } = model
   if (inspected.startsWith('job:')) {
@@ -374,18 +369,22 @@ function fieldDetails(model) {
   }
   if (inspected === 'cars') return vehicleCatalog()
   if (inspected.startsWith('model:')) return modelDetails(inspected.slice(6))
+  if (inspected.startsWith('garage:')) return modelDetails(inspected.slice(7), true)
   if (inspected === 'sales') {
-    return sheet('看车和试驾', '点顾客，选他来试开车的时间。',
+    return sheet('看车和试驾', '点顾客查看接待进度。',
       groupJobs(jobs.filter(({stage})=>['lead','test','contract','handoff'].includes(stage)), '目前没有顾客等着试驾。有预约后会出现在这里。') +
+      '<button type="button" class="button sheet-link" data-page="appointments">打开预约表</button> ' +
       '<button type="button" class="button sheet-link" data-inspect="cars">看看店里有哪些车</button>')
   }
   if (inspected === 'delivery') {
     return sheet('顾客提车区', '新车到店、顾客付好款、店员检查完车辆后，就能交给顾客。',
       groupJobs(jobs.filter(({stage})=>stage==='delivery'),'现在没有人来提车。') +
+      '<button type="button" class="button sheet-link" data-page="appointments">打开预约表</button> ' +
       action('upgrade', '加一个提车位 · ' + money(20_000), 'data-shop="hub" data-resource="delivery"', 'sheet-link'))
   }
   if (inspected === 'garage') return sheet('待售车库', '查看库存、单车进价和到车时间。', inventory('garage'))
-  if (inspected === 'parts') return sheet('零件库', '查看店里的零件和预计送到时间。', inventory('parts'))
+  if (inspected === 'parts') return partsSheet(jobs)
+  if (inspected.startsWith('parts:')) return partsSheet(jobs, Number(inspected.slice(6)))
   if (inspected === 'staff') return sheet('交给店员做', '开启后，店员会按下面的安排自动处理，包括你离开的时候。', management())
   const bay = inspected.startsWith('bay:') ? Number(inspected.split(':')[1]) : null
   const repair = jobs.filter((job)=>job.stage==='intake'||(job.stage==='repair'&&job.until===null))
@@ -508,6 +507,34 @@ function network() {
     ${milestones()}`
 }
 
+function appointmentRow({ job, title, at, status, edit }) {
+  const times = edit ? scheduleChoices(state, job).filter(time => edit !== '改约' || time !== at) : []
+  const expanded = times.length > 0 && editingAppointment === job.id
+  const controls = times.length ? `<button type="button" class="button small"
+    data-edit-appointment="${job.id}" aria-expanded="${expanded}"
+    aria-label="${expanded ? '收起' : edit} · ${job.customer}${title}">${expanded ? '收起' : edit}</button>` : ''
+  const choices = expanded ? `<tr class="appointment-choices"><td colspan="3">
+    ${times.map(time => action('schedule', moment(time),
+      'data-job="' + job.id + '" data-at="' + time + '" aria-label="确认' + job.customer + title + ' ' + moment(time) + '"')).join('')}
+  </td></tr>` : ''
+  return `<tr>
+    <td class="appointment-time">${at == null ? '待定' : `<span>第 ${dayOf(at)} 日</span><b>${timeOf(at)}</b>`}</td>
+    <th scope="row">${job.customer}<small>${labels[job.shop]} · ${VEHICLES[job.vehicle].name}</small></th>
+    <td><div class="appointment-item"><div><span>${title}</span><small>${status}</small></div>${controls}</div></td>
+  </tr>${choices}`
+}
+
+function appointments() {
+  const schedule = jobAppointments(state)
+  return `<div class="network-header"><h1>预约表</h1>${operatingClock()}</div>
+    <section class="content-card appointment-card" aria-label="各门店预约">
+      ${schedule.length ? `<table aria-label="各门店预约时间">
+        <thead><tr><th scope="col">预约时间</th><th scope="col">顾客与门店</th><th scope="col">预约事项</th></tr></thead>
+        <tbody>${schedule.map(appointmentRow).join('')}</tbody>
+      </table>` : `<p class="quiet">${state.opened ? '目前没有待办预约。' : '开门营业后，这里会显示各店预约。'}</p>`}
+    </section>`
+}
+
 function records() {
   const reports = state.reports.map((report) => `<tr>
     <th scope="row">第 ${report.day} 日</th><td>${report.deliveries}</td><td>${report.repairs}</td>
@@ -617,8 +644,15 @@ function updateClock(credit = clockCredit(state)) {
   const display = clock.querySelector('[data-clock-time]')
   const time = timeOf(state.tick, minute)
   if (display.textContent !== time) display.textContent = time
+  const current = displayedTick(credit)
   for (const meter of view.querySelectorAll('progress[data-start]')) {
-    meter.value = displayedTick(credit) - Number(meter.dataset.start)
+    meter.value = current - Number(meter.dataset.start)
+  }
+  for (const countdown of view.querySelectorAll('[data-work-end]')) {
+    const ms = (Number(countdown.dataset.workEnd) - state.tick) * TICK_MS - credit
+    const seconds = Math.max(0, Math.ceil(ms / 1000))
+    const remaining = Math.floor(seconds / 60) + ' 分 ' + String(seconds % 60).padStart(2, '0') + ' 秒'
+    if (countdown.textContent !== remaining) countdown.textContent = remaining
   }
 }
 
@@ -639,7 +673,8 @@ function render() {
     <span class="clock-status ${state.paused ? 'paused' : ''}"><i></i>${state.opened ? state.paused ? '暂停' : '营业中' : '筹备中'}</span>
     <span class="cash" aria-label="可用资金 ${money(state.cash)}">${money(state.cash)}</span>`
   const model = page === 'overview' ? describeScene(state, selectedShop) : null
-  view.innerHTML = model ? overview(model) : page === 'network' ? network() : page === 'records' ? records() : guide()
+  const pages = { network, appointments, records, guide }
+  view.innerHTML = model ? overview(model) : pages[page]()
   updateClock()
   view.setAttribute('aria-busy', 'false')
   const newPanel = view.querySelector('.stage-sheet')
@@ -705,13 +740,19 @@ async function performRequest(nextAction) {
       if (nextAction.type === 'part') {
         showMessage('已安排送零件，店员会通知车主取车时间')
       }
-      if (nextAction.type === 'schedule') showMessage('已约好 ' + moment(nextAction.at))
+      if (nextAction.type === 'schedule') {
+        editingAppointment = null
+        showMessage('已约好 ' + moment(nextAction.at))
+      }
       if (nextAction.type === 'bay') showMessage('已安排在 ' + (nextAction.bay+1) + ' 号维修台')
     }
     if (nextAction || previous?.revision !== state.revision || result.catchUp) {
       showNewBusiness(previous, result)
       render()
       if (nextAction?.type==='branch' && !result.error) window.scrollTo({ top: 0 })
+      if (page === 'appointments' && nextAction?.type === 'schedule' && !result.error) {
+        view.querySelector('[data-edit-appointment="' + nextAction.job + '"]')?.focus()
+      }
     }
   } catch (error) {
     console.error(error)
@@ -789,6 +830,7 @@ document.addEventListener('click', (event) => {
     handleTutorial(data.tutorial)
   } else if (data.page) {
     page = data.page
+    editingAppointment = null
     if (page==='overview' && !state.stores[selectedShop]) selectedShop='hub'
     clip = null
     inspected = null
@@ -797,13 +839,17 @@ document.addEventListener('click', (event) => {
     navigation.querySelector('[aria-current="page"]')?.focus({ preventScroll: true })
   } else if (data.pick || data.enter) {
     selectedShop = data.pick ?? data.enter
-    inspected = null
+    inspected = data.inspect ?? null
     clip = null
     if (state.stores[selectedShop] || selectedShop==='hub') page='overview'
     render()
     if (page==='overview') window.scrollTo({ top: 0 })
   } else if (data.zoom !== undefined) {
     zoomedShop = zoomedShop === selectedShop ? null : selectedShop
+    render()
+  } else if (data.editAppointment !== undefined) {
+    const jobId = Number(data.editAppointment)
+    editingAppointment = editingAppointment === jobId ? null : jobId
     render()
   } else if (data.inspect) {
     setInspection(data.inspect==='close' || data.inspect===inspected ? null : data.inspect)
@@ -816,7 +862,7 @@ document.addEventListener('click', (event) => {
       if (next.shop!==selectedShop) clip=null
       page='overview'
       selectedShop=next.shop
-      inspected='job:'+next.id
+      inspected='parts:'+next.id
       render()
     }
   } else if (data.setting) {

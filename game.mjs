@@ -560,6 +560,12 @@ export function jobsInSlots(state, shop, resource) {
   return slots
 }
 
+function appointmentAt(job) {
+  // A sales lead can retain its trial booking when it becomes a delivery order.
+  if (job.stage === 'delivery' && job.appointment !== job.ready) return undefined
+  return job.appointment
+}
+
 export function scheduleChoices(state, job) {
   if (job.completed !== null || !['lead', 'test', 'delivery'].includes(job.stage)) return []
   if (job.stage !== 'lead' && job.until !== null) return []
@@ -573,7 +579,7 @@ export function scheduleChoices(state, job) {
     job.earliest ?? job.ready
   const releases = slots.map((active) => active?.until ?? state.tick)
   const reserved = state.jobs.filter((other) => other !== job && other.shop === job.shop &&
-    other.completed === null && other.appointment !== undefined &&
+    other.completed === null && appointmentAt(other) !== undefined &&
     (sales ? ['lead', 'test'].includes(other.stage) : other.stage === 'delivery') &&
     (other.until === null || other.stage === 'lead'))
   const first = Math.max(state.tick + 1, earliest, Math.min(...releases))
@@ -581,7 +587,10 @@ export function scheduleChoices(state, job) {
   for (let at = first; at < first + DAY_TICKS && choices.length < 2; at += 1) {
     const free = Array.from({ length }, (_, i) => at+i).every((point) =>
       releases.filter((until) => until > point).length +
-      reserved.filter(({ appointment }) => appointment <= point && point < appointment + length).length < slots.length)
+      reserved.filter((other) => {
+        const booked = appointmentAt(other)
+        return booked <= point && point < booked + length
+      }).length < slots.length)
     if (free) {
       choices.push(at)
       at += 1
@@ -638,6 +647,42 @@ export function jobTiming(job) {
   return job.until === null ? null : { start: job.until - workDuration(job), end: job.until }
 }
 
+export function jobAppointments(state) {
+  const rows = []
+  for (const job of state.jobs) {
+    if (job.completed !== null) continue
+    const { stage, ready } = job
+    const timing = jobTiming(job)
+    const add = (title, at, status, edit) => rows.push({ job, title, at, status, edit })
+    if (stage === 'lead') {
+      add('到店看车', timing?.start ?? ready, timing ? '接待中' : ready > state.tick ? '已预约' : '等接待')
+    }
+    if (stage === 'lead' || stage === 'test') {
+      const confirmed = appointmentAt(job)
+      const trial = stage === 'test'
+      const active = trial && timing
+      add('试驾', confirmed ?? (trial ? timing?.start ?? ready : null),
+        active ? '试驾中' : confirmed !== undefined ? '已预约' : trial ? '待试驾' : '待安排',
+        active ? null : confirmed !== undefined ? '改约' : '选时间')
+    }
+    if (stage === 'intake') {
+      add('到店登记', ready, timing ? '登记中' : ready > state.tick ? '已预约' : '等登记')
+    }
+    if (stage === 'delivery') {
+      const confirmed = appointmentAt(job)
+      const inStock = state.vehicles[job.vehicle] > 0
+      add('提车前检查', confirmed ?? timing?.start ?? (inStock && ready > state.tick ? ready : null),
+        timing ? '检查中' : !inStock ? '等新车到店' : confirmed !== undefined ? '已预约' : '等检查',
+        timing ? null : confirmed !== undefined ? '改约' : '选时间')
+    }
+    if (job.promise !== undefined) {
+      add(job.part ? '取车' : '提车', job.promise,
+        job.promise < state.tick ? '已过约定时间' : job.rebooked ? '已改约' : '已约定')
+    }
+  }
+  return rows.sort((a, b) => (a.at ?? Infinity) - (b.at ?? Infinity) || a.job.id - b.job.id)
+}
+
 function recordStart(state, job, garageSlot) {
   const cue = SHOW_START[job.stage]
   if (!cue) return
@@ -655,7 +700,7 @@ function dispatch(state) {
   const arrivals = []
   const queue = state.jobs.filter((job) => job.until === null && job.completed === null && job.ready <= state.tick)
   // Confirmed appointments take the next available compatible staff slot.
-  queue.sort((a, b) => (a.appointment ?? Infinity) - (b.appointment ?? Infinity) || a.id - b.id)
+  queue.sort((a, b) => (appointmentAt(a) ?? Infinity) - (appointmentAt(b) ?? Infinity) || a.id - b.id)
   for (const job of queue) {
     const stage = STAGES[job.stage]
     const shop = state.stores[job.shop]
@@ -666,10 +711,10 @@ function dispatch(state) {
     if (slots[slot] !== null) continue
     let garageSlot
     if (job.stage === 'delivery') {
-      if (job.appointment === undefined) {
+      if (appointmentAt(job) === undefined) {
         const tomorrow = state.tick + 1
         const reserved = state.jobs.filter((other) => other.shop === shop.id && other.stage === 'delivery' &&
-          other.appointment === tomorrow && other.until === null && other.completed === null).length
+          appointmentAt(other) === tomorrow && other.until === null && other.completed === null).length
         if (slots.filter((active) => !active || active.until <= tomorrow).length <= reserved) continue
       }
       if (state.vehicles[job.vehicle] < 1) {

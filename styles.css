@@ -234,7 +234,9 @@ h2 { font-size: 17px; line-height: 1.45; }
 .ribbon > span { color: var(--muted); font-size: 12px; margin-right: 4px; }
 .day-progress, .work-progress { display: grid; gap: 4px; color: var(--muted); font-size: 11px; }
 .day-progress { min-width: 112px; }
-.work-progress { margin-block: 9px; }
+.work-progress { gap: 6px; margin-top: 11px; }
+.work-progress b { color: var(--ink); font-size: 13px; font-variant-numeric: tabular-nums; }
+.work-progress small { font-size: inherit; }
 progress {
   display: block;
   width: 100%;
@@ -316,7 +318,6 @@ progress::-moz-progress-bar { background: #4a7f6b; }
 .sheet-item b, .sheet-item small { display: block; }
 .sheet-item small, .decision-option small { color: var(--muted); }
 .job-summary { display: grid; justify-items: end; gap: 3px; text-align: right; }
-.payment-summary { display: inline-grid; gap: 3px; justify-items: start; max-width: 100%; }
 .payment-badge {
   display: inline-block;
   padding: 2px 6px;
@@ -329,10 +330,9 @@ progress::-moz-progress-bar { background: #4a7f6b; }
   line-height: 1.4;
 }
 .payment-badge.paid { background: #deecdd; color: #285d44; }
-.payment-summary .payment-costs { color: var(--muted); font-size: 11px; font-weight: 400; line-height: 1.5; }
 .payment-details { margin-top: 9px; }
 .payment-details .payment-badge { font-size: 13px; }
-.job-summary .payment-summary, .job-next .payment-summary { justify-items: end; }
+.parts-queue-title { margin-top: 14px; font-size: 13px; }
 .decision-option:first-child { background: #e2edde; }
 .sheet-link { margin-top: 8px; }
 .model-grid { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 8px; }
@@ -408,7 +408,7 @@ progress::-moz-progress-bar { background: #4a7f6b; }
 .job-list b, .job-list small { display: block; margin-bottom: 2px; }
 .job-list small, .supply-list small { color: var(--muted); font-size: 11px; }
 .job-next { text-align: right; color: #375e66; font-size: 12px; }
-.job-next .payment-summary { display: grid; margin: 3px 0; }
+.job-next .payment-badge { display: block; margin-top: 3px; }
 .supply-list li { display: flex; align-items: center; gap: 7px; padding: 6px 0; border-top: 1px solid var(--line); font-size: 12px; }
 .supply-list span { margin-right: auto; }
 .supply-list span small { display: block; margin-top: 3px; }
@@ -427,7 +427,6 @@ progress::-moz-progress-bar { background: #4a7f6b; }
 .event.milestone i, .event.service i { background: #699984; }
 .event time, .event p { color: var(--muted); font-size: 11px; line-height: 1.55; }
 .event b { display: block; font-size: 13px; line-height: 1.55; }
-.event .payment-summary { margin: 4px 8px 2px 0; }
 .event-money {
   display: grid;
   gap: 4px;
@@ -447,9 +446,19 @@ progress::-moz-progress-bar { background: #4a7f6b; }
 .text-button { border: 0; background: transparent; color: #25624e; padding: 4px 0; font-size: 12px; font-weight: 700; }
 .history-card { margin-top: 12px; }
 .table-wrap { overflow-x: auto; }
-.report-card table { width: 100%; border-collapse: collapse; text-align: left; font-variant-numeric: tabular-nums; }
-.report-card th, .report-card td { padding: 8px; white-space: nowrap; border-bottom: 1px solid var(--line); font-size: 12px; }
-.report-card thead th { background: #e5eddf; color: var(--muted); }
+.report-card table, .appointment-card table { width: 100%; border-collapse: collapse; text-align: left; font-variant-numeric: tabular-nums; }
+.report-card th, .report-card td, .appointment-card th, .appointment-card td {
+  padding: 8px; border-bottom: 1px solid var(--line); font-size: 12px;
+}
+.report-card th, .report-card td { white-space: nowrap; }
+.report-card thead th, .appointment-card thead th { background: #e5eddf; color: var(--muted); }
+.appointment-card { max-width: 980px; }
+.appointment-time { width: 120px; white-space: nowrap; }
+.appointment-time span, .appointment-card tbody small { display: block; margin-top: 3px; color: var(--muted); font-size: 11px; font-weight: 400; }
+.appointment-time b { font-size: 14px; }
+.appointment-item { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 4px 8px; }
+.appointment-choices td { background: #eef1e6; }
+.appointment-choices button { margin: 2px 5px 2px 0; }
 .guide-card p { color: var(--muted); line-height: 1.75; margin-top: 7px; }
 .guide-card a { display: inline-block; margin-top: 8px; font-size: 12px; }
 .loading, footer { padding-block: 14px; color: var(--muted); font-size: 11px; }
@@ -462,7 +471,7 @@ progress::-moz-progress-bar { background: #4a7f6b; }
 }
 @media (max-width: 810px) {
   .head-shell { flex-wrap: wrap; gap: 7px; padding-top: 9px; padding-bottom: 6px; }
-  .navigation { order: 3; flex-basis: 100%; }
+  .navigation { order: 3; flex-basis: 100%; flex-wrap: wrap; }
   .stage-layout, .lesson + .stage-layout {
     --stage-height: max(254px, calc((100vw - 32px) * (666 / 1380) + 48px));
     grid-template-columns: minmax(0, 1fr);
@@ -487,6 +496,8 @@ progress::-moz-progress-bar { background: #4a7f6b; }
   .clock div span { font-size: 10px; }
   .clock b, .cash { font-size: 20px; }
   .clock-status { padding: 4px; font-size: 10px; }
+  .navigation { gap: 2px; }
+  .navigation button { padding-inline: 5px; font-size: 12px; white-space: nowrap; }
   main { padding-top: 9px; }
   .stage-title { top: 11px; left: 10px; }
   .stage-title h1 { font-size: 17px; }
@@ -498,6 +509,9 @@ progress::-moz-progress-bar { background: #4a7f6b; }
   .stage-layout .scene-zoom { right: 8px; bottom: 8px; }
   .lesson-actions button { min-height: 44px; }
   .title-row { flex-wrap: wrap; align-items: start; }
+  .appointment-card { padding: 8px; }
+  .appointment-time { width: 65px; }
+  .appointment-card .button.small { min-height: 32px; }
   .lower-grid, .guide-grid, .milestones ol { grid-template-columns: 1fr 1fr; }
   .guide-grid, .lower-grid { grid-template-columns: 1fr; }
 }
