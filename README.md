@@ -34,8 +34,8 @@ GitHub Pages 以 `main` 分支根目录为来源。网页及资源均使用相�
 - `game.mjs` 包含网点能力、业务规则、试营业情景、款项和资源状态。界面逐分钟走钟，模拟每个营业日处理 16 个半小时时段。
 - `storage.mjs` 使用 IndexedDB 事务补算和保存进度，多标签页共享本浏览器的存档。
 - `app.mjs` 管理经营页面和玩家操作，`tutorial.mjs` 提供新手引导。`scene.mjs` 和 `map.mjs` 共享 `camera.mjs` 的斜俯视投影。`shop-layout.mjs` 定义车位、出入口、步行通道和动画路线。
-- `vehicles.mjs` 记录车型和模拟车价，`assets/vehicles/` 是从东风日产官网公开车图裁切、压缩的透明素材。
+- `vehicles.mjs` 记录车型和模拟车价。`assets/vehicles/` 中的图用于车型卡片。`assets/vehicles/models/` 中的精简外饰、贴图和独立车轮来自官网 360° 看车资源。`vehicle-renderer.mjs` 用 WebGL 2 绘制车辆和投影，无法使用 WebGL 2 时切换到二维车辆画面。
 
 车型权益和渠道职责参考东风日产公开资料，具体依据在游戏的「业务手册」中。店名、客户、客流、价格和开店条件均为模拟设定。
 
-车型图源为东风日产官网。 [N7](https://www.dongfeng-nissan.com.cn/car/n7) · [N6](https://www.dongfeng-nissan.com.cn/car/n6) · [NX7](https://www.dongfeng-nissan.com.cn/car/nx7) · [NX8](https://www.dongfeng-nissan.com.cn/car/NX8) · [轩逸家族图采用十五代轩逸](https://www.dongfeng-nissan.com.cn/car/sylphy-15th) · [天籁·鸿蒙座舱](https://www.dongfeng-nissan.com.cn/car/teana)
+车型图和外饰模型来源为东风日产官网，轩逸家族采用第十五代轩逸。 [N7](https://www.dongfeng-nissan.com.cn/car/n7) · [N6](https://www.dongfeng-nissan.com.cn/car/n6) · [NX7](https://www.dongfeng-nissan.com.cn/car/nx7) · [NX8](https://www.dongfeng-nissan.com.cn/car/NX8) · [第十五代轩逸](https://www.dongfeng-nissan.com.cn/car/sylphy-15th) · [天籁·鸿蒙座舱](https://www.dongfeng-nissan.com.cn/car/teana)

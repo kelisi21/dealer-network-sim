@@ -5,7 +5,7 @@ import {
 } from './game.mjs?v=8'
 import { loadGame } from './storage.mjs?v=8'
 import { drawMap } from './map.mjs?v=4'
-import { SCENE_HEIGHT, SCENE_WIDTH, appointmentSpot, clipFrame, describeScene, hasRoute, makeClip, motionTitle, mountScene, replayable } from './scene.mjs?v=8'
+import { SCENE_HEIGHT, SCENE_WIDTH, appointmentSpot, clipFrame, describeScene, hasRoute, makeClip, motionTitle, mountScene, replayable } from './scene.mjs?v=10'
 import { VEHICLES, vehicleImage } from './vehicles.mjs?v=4'
 import { LESSONS, readLesson, saveLesson } from './tutorial.mjs?v=7'
 
@@ -587,11 +587,13 @@ function play(events, replay = false, previous = null) {
   if (!events.length) return
   const now = performance.now()
   const model = page === 'overview' ? describeScene(state,selectedShop) : null
-  const steps = makeClip(events,replay,model,previous)
-  if (!replay && !clip?.replay && clip?.shop===selectedShop && clip.page===page && clipFrame(clip,now)) {
+  const sameScene = clip?.shop===selectedShop && clip?.page===page
+  const { steps, parkedCars } = makeClip(events,replay,model,previous,sameScene ? clip.parkedCars : null)
+  if (!replay && sameScene && !clip.replay && clipFrame(clip,now)) {
     clip.steps.push(...steps)
+    clip.parkedCars = parkedCars
   } else {
-    clip = { steps, start: now, replay, page, shop: selectedShop }
+    clip = { steps, parkedCars, start: now, replay, page, shop: selectedShop }
     if (state.paused && !replay) clip.pausedAt = now
   }
 }

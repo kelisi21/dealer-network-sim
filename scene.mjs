@@ -1,12 +1,16 @@
 import { dayOf, jobsInSlots, jobStatus, needsPart } from './game.mjs?v=8'
-import { projectAt } from './camera.mjs?v=4'
+import { GROUND_SLOPE, projectAt } from './camera.mjs?v=10'
 import { MODELS, NEW_ENERGY_MODELS, VEHICLES, vehicleImage } from './vehicles.mjs?v=4'
-import { SCENE_WIDTH, SCENE_HEIGHT, SHOPS, followPath, parkedHeading, shopMotion } from './shop-layout.mjs?v=6'
-export { SCENE_WIDTH, SCENE_HEIGHT } from './shop-layout.mjs?v=6'
+import { SCENE_WIDTH, SCENE_HEIGHT, SHOPS, followPath, parkedHeading, shopMotion } from './shop-layout.mjs?v=10'
+import { vehicleRenderer } from './vehicle-renderer.mjs?v=10'
+export { SCENE_WIDTH, SCENE_HEIGHT } from './shop-layout.mjs?v=10'
 
 const SCENE_COLORS = {
-  ground: '#d4ddc1', shade: '#6d7d7250', wall: '#f7f3e3', glass: '#aad0cc',
+  ground: '#c5d0b5', wall: '#eeeae0',
 }
+const HEIGHT_SCALE = Math.sqrt(2 * (1 - GROUND_SLOPE ** 2))
+const APRON_DEPTH = .72
+const GARAGE_RAMPS = { upper:[5.20,5.92], lower:[8.26,8.91] }
 
 const LABELS = {
   open: '开门营业', testOut: '顾客出发试开', testReturn: '顾客试开后回店', intake: '车辆到店登记维修',
@@ -93,22 +97,64 @@ function box(ctx, l, x, y, w, d, height, color, z = 0) {
   line(ctx, e, c, '#ffffff60')
 }
 
-function tree(ctx, l, x, y, scale = 1) {
-  const [cx, cy] = project(l,x,y)
-  oval(ctx, cx+7,cy+3,24*scale,8*scale,'#758f6640')
-  line(ctx,[cx,cy],[cx,cy-29*scale],'#8d805f',4*scale)
-  oval(ctx,cx,cy-32*scale,19*scale,20*scale,'#7f9e6b')
-  oval(ctx,cx-7*scale,cy-39*scale,14*scale,16*scale,'#a6bd82')
-  oval(ctx,cx+8*scale,cy-28*scale,12*scale,13*scale,'#91ae77')
+let grain
+function pavedSurface(ctx, l, x, y, w, d, color, z = 0, endZ = z) {
+  if (!grain) {
+    grain = document.createElement('canvas')
+    grain.width = grain.height = 96
+    const grit = grain.getContext('2d')
+    const pixels = grit.createImageData(96,96)
+    let seed = 321421
+    for (let i = 0; i < pixels.data.length; i += 4) {
+      seed = (Math.imul(seed,1664525) + 1013904223) >>> 0
+      const value = seed & 256 ? 238 : 42
+      pixels.data.set([value,value,value,seed >>> 27],i)
+    }
+    grit.putImageData(pixels,0,0)
+  }
+  const pattern = ctx.createPattern(grain,'repeat')
+  pattern.setTransform(new DOMMatrix().scale(.022))
+  const grade = (endZ-z)/d
+  ctx.save()
+  ctx.transform(l.scale,l.scale*GROUND_SLOPE,-l.scale,l.scale*GROUND_SLOPE-grade,l.ox,l.oy-z+y*grade)
+  ctx.fillStyle = color
+  ctx.fillRect(x,y,w,d)
+  ctx.fillStyle = pattern
+  ctx.fillRect(x,y,w,d)
+  ctx.restore()
 }
 
-function car(ctx, l, p, id, lift = 0, yaw = 0) {
+function windowPane(ctx,l,from,to) {
+  const a = project(l,...from,48), b = project(l,...to,48)
+  const c = project(l,...to,23), d = project(l,...from,23)
+  const glass = ctx.createLinearGradient(...a,...d)
+  glass.addColorStop(0,'#c0d6d8')
+  glass.addColorStop(.54,'#99b9c1')
+  glass.addColorStop(1,'#77959b')
+  shape(ctx,[a,b,c,d],glass,'#697c79')
+  line(ctx,d,c,'#f9f7ea',1.7)
+  const mid = [(from[0]+to[0])/2,(from[1]+to[1])/2]
+  line(ctx,project(l,...mid,47),project(l,...mid,24),'#dce1d8',1.4)
+}
+
+function tree(ctx, l, x, y, scale = 1) {
+  const [cx, cy] = project(l,x,y)
+  ctx.save()
+  ctx.filter = 'blur(2px)'
+  oval(ctx,cx+8,cy+9,22*scale,9*scale,'#394d3e38')
+  ctx.restore()
+  line(ctx,[cx,cy],[cx,cy-29*scale],'#7c6a53',3.4*scale)
+  for (const [dx,dy,rx,ry,color] of [[0,-29,15,15,'#596f51'],[9,-31,12,13,'#708b5a'],[-9,-34,10,12,'#7a935f'],
+    [2,-42,13,11,'#89a16c'],[-6,-41,10,10,'#9aaf76'],[3,-26,9,9,'#607850'],[9,-38,8,8,'#7d975f']]) {
+    oval(ctx,cx+dx*scale,cy+dy*scale,rx*scale,ry*scale,color)
+  }
+}
+
+function fallbackCar(ctx, l, p, id, floor, yaw) {
   const { width, length, roof: roofHeight, shape: body, color } = VEHICLES[id]
   const roof = roofHeight*l.scale/42
   const cos = Math.cos(yaw), sin = Math.sin(yaw)
-  const point = (x, y, z = 0) => project(l, p[0]+x*cos-y*sin, p[1]+x*sin+y*cos, z+lift)
-  const [sx,sy] = project(l,...p)
-  oval(ctx, sx+3, sy+6, l.scale*length, l.scale*.48*width, SCENE_COLORS.shade)
+  const point = (x, y, z = 0) => project(l, p[0]+x*cos-y*sin, p[1]+x*sin+y*cos, z+floor)
   const side = cos + sin >= 0 ? 1 : -1
   const front = cos - sin >= 0
   const bumper = front ? length : -length
@@ -156,6 +202,69 @@ function car(ctx, l, p, id, lift = 0, yaw = 0) {
   for (const [start,end] of segments) line(ctx, point(width*start,bumper,deck-2),point(width*end,bumper,deck-2),lamp,2.2)
 }
 
+function floorHeight(l, [x,y]) {
+  const ramp = (from,to) => Math.max(0,Math.min(1,(y-from)/(to-from)))
+  if (x >= 1 && x <= l.w && y > 1) return 6 * ramp(l.d+APRON_DEPTH/2,l.d-APRON_DEPTH/2)
+  if (l.garage && x > 16.38 && x < 23.1) {
+    const [upperStart,upperEnd] = GARAGE_RAMPS.upper
+    if (y < upperEnd) return 5 * ramp(upperEnd,upperStart)
+    if (x < 21.65 && y < 12) return 5 * ramp(...GARAGE_RAMPS.lower)
+  }
+  return 0
+}
+
+function carSurface(l, pose, axles) {
+  const { p, yaw } = pose
+  if (!pose.animated || !axles) return { ...pose, floor:floorHeight(l,p) }
+  const c = Math.cos(yaw), s = Math.sin(yaw)
+  const heights = axles.flatMap(([width,along]) => [width,-width].map(across =>
+    floorHeight(l,[p[0]+across*c-along*s,p[1]+across*s+along*c])))
+  const front = (heights[0]+heights[1])/2, rear = (heights[2]+heights[3])/2
+  const rise = (front-rear)/(axles[0][1]-axles[1][1])
+  const floor = front-rise*axles[0][1]
+  const scale = l.scale*HEIGHT_SCALE
+  return { ...pose, floor, grade:Math.atan(rise/scale), wheelLift:heights.map(z => (z-floor)/scale) }
+}
+
+function carShadow(ctx, l, pose, renderer) {
+  const { p, yaw, lift, floor, vehicle } = pose
+  const height = Math.max(0,lift-7)
+  const vz = height / (l.scale * HEIGHT_SCALE)
+  const [x,y] = project(l,p[0]+.55*vz,p[1]+.29*vz,floor)
+  ctx.save()
+  ctx.globalAlpha *= .25 - Math.min(.09,height*.0045)
+  ctx.filter = 'blur(' + (1.5+height*.08) + 'px)'
+  if (!renderer?.draw(ctx,vehicle,x,y,l.scale,pose,true)) {
+    const { length,width } = VEHICLES[vehicle]
+    const c = Math.cos(yaw), s = Math.sin(yaw)
+    ctx.translate(x,y)
+    ctx.transform(l.scale*(c-s),l.scale*GROUND_SLOPE*(c+s),-l.scale*(s+c),l.scale*GROUND_SLOPE*(c-s),0,0)
+    oval(ctx,0,0,width,length,'#28392f')
+  }
+  ctx.restore()
+  const axles = renderer?.axles(vehicle) ?? [[-.43,.73],[-.43,-.73]]
+  const c = Math.cos(yaw), s = Math.sin(yaw)
+  if (height >= 9) return
+  ctx.save()
+  ctx.globalAlpha *= .30 * (1-height/9)
+  ctx.filter = 'blur(1px)'
+  for (const [width,along] of axles) {
+    for (const across of [width,-width]) {
+      const contact = [p[0]+across*c-along*s,p[1]+across*s+along*c]
+      const [tx,ty] = project(l,...contact,floorHeight(l,contact)+.15)
+      oval(ctx,tx,ty,l.scale*.104,l.scale*.041,'#28342c')
+    }
+  }
+  ctx.restore()
+}
+
+function car(ctx, l, pose, renderer) {
+  const { p, vehicle, yaw, lift, floor } = pose
+  const height = Math.max(0,lift-7)
+  const [x,y] = project(l,...p,floor+height)
+  if (!renderer?.draw(ctx,vehicle,x,y,l.scale,pose)) fallbackCar(ctx,l,p,vehicle,floor+height,yaw)
+}
+
 function person(ctx, l, p, role, motion = 0, carries = false) {
   const color = { advisor:'#5c8c7e', tech:'#437582', visitor:'#bd8d61', courier:'#778e50' }[role]
   const [x,y] = project(l,...p,7)
@@ -176,6 +285,17 @@ function paintBay(ctx,l,p) {
   tile(ctx,l,x-.69,y-1.43,1.38,2.88,'#a9b8b0',7)
   for (const offset of [-.71,.71]) line(ctx,project(l,x+offset,y-1.44,8),project(l,x+offset,y+1.46,8),'#edcd86',2.4)
   box(ctx,l,x-.25,y-1.60,.35,.18,18,'#7a979f',7)
+}
+
+function paintLift(ctx,l,[x,y],lift) {
+  const top = lift-1
+  for (const dx of [-.42,.42]) {
+    if (lift > 9) {
+      line(ctx,project(l,x+dx,y-.53,7),project(l,x+dx,y+.53,top-2),'#847259',4.4)
+      line(ctx,project(l,x+dx,y+.53,7),project(l,x+dx,y-.53,top-2),'#9f885f',4.1)
+    }
+    box(ctx,l,x+dx-.15,y-1.03,.30,2.08,2,'#7a8b8a',top-2)
+  }
 }
 
 function paintRack(ctx,l,p,filled) {
@@ -202,13 +322,14 @@ function striping(ctx, l, x1, x2, y, color) {
 }
 
 function renderDriveway(ctx,l) {
-  const asphalt = '#a3aeaa'
-  tile(ctx,l,-.82,l.road-.86,l.siteWidth+1.76,1.76,asphalt)
-  striping(ctx,l,-.70,l.siteWidth+.85,l.road+.48,'#ece4c8')
-  tile(ctx,l,.38,l.lane-1.54,l.siteWidth+(l.garage ? 1.31 : -.55),3.03,'#b9c3b8')
-  striping(ctx,l,l.exit+.55,l.entry-.59,l.lane,'#f3f1dc')
+  const lane = '#8d9996'
+  pavedSurface(ctx,l,-.82,l.road-.86,l.siteWidth+1.76,1.76,'#737e7e')
+  line(ctx,project(l,-.72,l.road+.83,1),project(l,l.siteWidth+.82,l.road+.83,1),'#c9cbc0',1.6)
+  striping(ctx,l,-.70,l.siteWidth+.85,l.road+.44,'#e0d7bb')
+  pavedSurface(ctx,l,.38,l.lane-1.54,l.siteWidth+(l.garage ? 1.31 : -.55),3.03,lane)
+  striping(ctx,l,l.exit+.55,l.entry-.59,l.lane,'#dcdfce')
   for (const x of [l.entry,l.exit]) {
-    tile(ctx,l,x-.9,l.lane+1.40,1.8,l.road-l.lane-1.38,'#b9c3b8')
+    pavedSurface(ctx,l,x-.9,l.lane+1.40,1.8,l.road-l.lane-1.38,lane)
     line(ctx,project(l,x-.92,l.lane+1.51),project(l,x-.92,l.road-.81),'#e9ecda',1.7)
     line(ctx,project(l,x+.92,l.lane+1.51),project(l,x+.92,l.road-.81),'#e9ecda',1.7)
     const dir = x===l.entry ? -1 : 1
@@ -229,12 +350,16 @@ function renderDriveway(ctx,l) {
 function paintGarage(ctx,l) {
   const { spaces, covered } = l.garage
   const x = 16.38
-  tile(ctx,l,x,1.72,6.72,3.86,'#9eadae',5)
-  tile(ctx,l,x,8.59,5.27,3.38,'#9eadae',5)
-  box(ctx,l,x,1.68,6.72,.16,47,'#c3d2cb',5)
+  const { upper:[upperStart,upperEnd], lower:[lowerStart,lowerEnd] } = GARAGE_RAMPS
+  pavedSurface(ctx,l,x,1.72,6.72,upperStart-1.72,'#9ba7a6',5)
+  pavedSurface(ctx,l,x,upperStart,6.72,upperEnd-upperStart,'#99a5a3',5,0)
+  pavedSurface(ctx,l,x,lowerStart,5.27,lowerEnd-lowerStart,'#929fa0',0,5)
+  pavedSurface(ctx,l,x,lowerEnd,5.27,11.97-lowerEnd,'#929fa0',5)
+  box(ctx,l,x,1.68,6.72,.16,47,'#c6cfcb',5)
   for (const u of [16.62,18.32,20.02]) {
-    box(ctx,l,u,1.86,1.36,.06,22,'#abc0bc',14)
-    for (let z=17; z<=32; z+=5) line(ctx,project(l,u,1.93,z),project(l,u+1.36,1.93,z),'#edf1e4',1)
+    box(ctx,l,u-.05,1.86,1.46,.08,26,'#7d8d8c',13)
+    box(ctx,l,u,1.94,1.36,.07,22,'#a5b2b1',14)
+    for (let z=17; z<=33; z+=4) line(ctx,project(l,u,2.02,z),project(l,u+1.36,2.02,z),'#d9e0da',1)
   }
   box(ctx,l,16.65,1.56,3.2,.25,14,'#65857e',51)
   for (const [px,y] of spaces) paintedSpace(ctx,l,[px,y],'#899a9c','#dee7d7',y<l.lane,6)
@@ -249,22 +374,26 @@ function renderGround(ctx, model, vacant) {
   ctx.fillStyle = '#e9eddd'
   ctx.fillRect(0,0,SCENE_WIDTH,SCENE_HEIGHT)
   const siteDepth = l.road+1.18
+  const front = l.d-APRON_DEPTH/2
   tile(ctx,l,-.75,-.22,l.siteWidth+1.7,siteDepth+.25,'#c1caac',-10)
-  tile(ctx,l,-.81,-.32,l.siteWidth+1.7,siteDepth+.25,SCENE_COLORS.ground)
+  pavedSurface(ctx,l,-.81,-.32,l.siteWidth+1.7,siteDepth+.25,SCENE_COLORS.ground)
   renderDriveway(ctx,l)
   for (const p of [[.10,.7],[.08,2.45],[.08,4.5],[.08,9.35],[l.siteWidth-.34,1.23],[l.siteWidth+.23,l.garage?9.75:6.0],
     [3.2,l.road-1.43],[l.siteWidth-3.5,l.road-1.36]]) tree(ctx,l,...p)
   tile(ctx,l,.78,.77,l.w-.42,l.d-.36,'#829b8b43')
-  box(ctx,l,1,1,l.w-1,l.d-1,6,'#f6f0df')
+  box(ctx,l,1,1,l.w-1,front-1,6,'#f6f0df')
+  pavedSurface(ctx,l,1,front,l.w-1,APRON_DEPTH,'#c4cec5',6,0)
   const showroomEdge = l.showroom ? (model.id==='retail' ? l.w : 10.81) : 5.35
-  tile(ctx,l,1.02,1.01,showroomEdge-1.02,l.d-1.06,'#f0efe4',6)
-  for (let x=1.5; x<showroomEdge; x+=.5) line(ctx,project(l,x,1.02,7),project(l,x,l.d,7),'#d6dace')
-  for (let y=1.5; y<l.d; y+=.5) line(ctx,project(l,1.01,y,7),project(l,showroomEdge,y,7),'#d6dace')
+  pavedSurface(ctx,l,1.02,1.01,showroomEdge-1.02,front-1.01,'#eaeae4',6)
+  for (let x=1.5; x<showroomEdge; x+=.5) line(ctx,project(l,x,1.02,7),project(l,x,front,7),'#d6dace')
+  for (let y=1.5; y<front; y+=.5) line(ctx,project(l,1.01,y,7),project(l,showroomEdge,y,7),'#d6dace')
   if (l.foyer) {
     tile(ctx,l,l.foyer[0]-.29,l.foyer[1]-.22,.58,l.d-l.foyer[1]+.22,'#dce7d8',8)
     line(ctx,project(l,l.foyer[0]-.34,l.d,9),project(l,l.foyer[0]+.34,l.d,9),'#7f9b8d',2)
   }
-  if (l.parts) tile(ctx,l,showroomEdge,1.02,l.w-showroomEdge,l.d-1.07,'#cbd3c9',6)
+  if (l.parts) pavedSurface(ctx,l,showroomEdge,1.02,l.w-showroomEdge,front-1.02,'#bcc7c2',6)
+  tile(ctx,l,1.17,1.16,l.w-1.17,.49,'#51675d24',7)
+  tile(ctx,l,1.17,1.65,.37,l.d-1.67,'#50645c1f',7)
   if (l.partsWalk) {
     const [x,y] = l.partsWalk
     tile(ctx,l,x-.23,y-.19,.46,l.d-y+.19,'#dce1cc',8)
@@ -274,11 +403,11 @@ function renderGround(ctx, model, vacant) {
   box(ctx,l,1,1,.16,l.d-1,58,SCENE_COLORS.wall,6)
   box(ctx,l,1.86,1.02,2.4,.22,17,open&&!vacant ? '#719e8e' : '#aaa99a',62)
   if (open&&!vacant) line(ctx,project(l,1.95,1.25,69),project(l,4.16,1.25,69),'#d9f1d6',2)
-  for (let x=1.32; x<l.w-.49; x+=.54) {
-    shape(ctx,[project(l,x,1.15,47),project(l,x+.42,1.15,47),project(l,x+.42,1.15,25),project(l,x,1.15,25)],SCENE_COLORS.glass)
+  for (let x=1.36; x<l.w-.82; x+=1.05) {
+    windowPane(ctx,l,[x,1.155],[x+.87,1.155])
   }
   for (let y=1.65;y<l.d-.5;y+=1) {
-    shape(ctx,[project(l,1.16,y,48),project(l,1.16,y+.61,48),project(l,1.16,y+.61,26),project(l,1.16,y,26)],'#bad1c4')
+    windowPane(ctx,l,[1.162,y+.65],[1.162,y])
   }
   for (const position of [l.trial, l.intake, ...(l.waiting ?? [])].filter(Boolean)) {
     paintedSpace(ctx,l,position,'#aab8ae','#f0e7c8',false)
@@ -400,10 +529,11 @@ export function appointmentSpot({ targets }, { key, location }) {
   return spots.find(spot => !spot.key.startsWith('job:')) ?? spots[0]
 }
 
-function sceneCars(model) {
+function sceneCars(model, previous) {
   const cars = new Map()
   const add = (key, vehicle, p, lift = 7, yaw = parkedHeading(model.layout,p)) => {
-    cars.set(key, { vehicle, p, lift, yaw })
+    const old = previous?.get(key)
+    cars.set(key, old?.vehicle === vehicle && old.p === p ? { ...old, lift, yaw } : { vehicle, p, lift, yaw })
   }
   for (const [index, exhibit] of model.display.entries()) add('display:'+index, exhibit.vehicle, exhibit.position, 7, 0)
   for (const stock of model.parked) add('stock:'+stock.slot, stock.vehicle, stock.position)
@@ -418,15 +548,15 @@ function sceneCars(model) {
   return cars
 }
 
-export function makeClip(events, replay, model, previous) {
+export function makeClip(events, replay, model, previous, priorCars) {
   const steps = events.map(event => {
     const motion = model ? shopMotion(model,event,replay) : null
     return { event, motion, duration: motion?.duration ?? motionDuration(event) }
   })
-  if (!model?.open) return steps
+  if (!model?.open) return { steps }
 
   // Each car holds its previous position until its turn to move.
-  const current = sceneCars(previous?.open ? previous : model)
+  const current = sceneCars(previous?.open ? previous : model, priorCars)
   if (!previous?.open) for (const { motion } of steps) current.delete(motion?.key)
   for (const step of steps) {
     const { event, motion } = step
@@ -436,30 +566,46 @@ export function makeClip(events, replay, model, previous) {
         kind === 'repairDone' ? model.layout.bays?.[slot] : null
       for (const [key, { p }] of current) if (p === spot) current.delete(key)
     }
+    const old = current.get(motion?.sourceKey ?? motion?.key)
+    if (motion && !motion.role && old?.vehicle === event.visual.vehicle) {
+      step.wheelStart = { distance:old.distance ?? 0, turned:old.turned ?? 0 }
+    }
     current.delete(motion?.key)
     current.delete(motion?.sourceKey)
     step.cars = new Map(current)
-    if (motion?.end && motion.key) current.set(motion.key, {
-      vehicle: event.visual.vehicle, p: motion.end, yaw: parkedHeading(model.layout,motion.end), lift: motion.endLift,
-    })
+    if (motion?.end && motion.key) {
+      current.set(motion.key, {
+        vehicle: event.visual.vehicle, p: motion.end, yaw: parkedHeading(model.layout,motion.end), lift: motion.endLift,
+        distance: (step.wheelStart?.distance ?? 0)+motion.path.distance,
+        turned: (step.wheelStart?.turned ?? 0)+motion.path.turned,
+      })
+    }
   }
-  return steps
+  return { steps, parkedCars: replay ? priorCars : sceneCars(model,current) }
 }
 
-function paintTraffic(ctx, model, time, frame, cars) {
+function paintTraffic(ctx, model, time, frame, cars, renderer) {
   const l = model.layout
   const tasks = []
-  const { event, motion, progress } = frame ?? {}
+  const { event, motion, progress, wheelStart } = frame ?? {}
   const vehicle = event?.visual.vehicle
   const kind = event?.visual.kind
   const staticCars = frame?.cars ?? cars
   const personAt = (p,role,movement=0, carries=false) => tasks.push({ p, draw:()=>person(ctx,l,p,role,movement,carries) })
-  const carAt = ({ p, vehicle, lift, yaw, opacity = 1 }) => tasks.push({ p, draw:()=>{
+  const carAt = (actor) => {
+    const pose = carSurface(l,actor,renderer?.axles(actor.vehicle))
+    const { p, opacity = 1 } = pose
     ctx.save()
     ctx.globalAlpha *= opacity
-    car(ctx,l,p,vehicle,lift,yaw)
+    carShadow(ctx,l,pose,renderer)
     ctx.restore()
-  } })
+    tasks.push({ p, draw:()=>{
+      ctx.save()
+      ctx.globalAlpha *= opacity
+      car(ctx,l,pose,renderer)
+      ctx.restore()
+    } })
+  }
   const idle = Math.sin(time/580)*.35
   for (const staff of model.people) {
     if ((kind==='partsArrive' && staff.role==='courier') ||
@@ -473,12 +619,7 @@ function paintTraffic(ctx, model, time, frame, cars) {
     const atLift = moving && (kind==='repairStart' || kind==='repairDone') &&
       Math.hypot(moving.p[0]-p[0],moving.p[1]-p[1])<.03
     const lift = parked?.lift ?? (atLift ? moving.lift : 7)
-    if (lift > 8) {
-      for (const dx of [-.43,.43]) {
-        line(ctx,project(l,p[0]+dx,p[1]-.53,8),project(l,p[0]+dx,p[1]+.53,lift),'#937650',5.3)
-        line(ctx,project(l,p[0]+dx,p[1]+.53,8),project(l,p[0]+dx,p[1]-.53,lift),'#937650',5.3)
-      }
-    }
+    paintLift(ctx,l,p,lift)
     personAt([p[0]+.42,p[1]-1.51],'tech',lift > 24 ? time/505 : idle)
   }
   for (const { job, position:p } of model.deliveries) {
@@ -489,8 +630,10 @@ function paintTraffic(ctx, model, time, frame, cars) {
     personAt([l.intake[0],l.intake[1]+1.66],'advisor')
   }
   if (moving) {
-    if (motion.role) personAt(moving.p,motion.role,progress*motion.duration/120,motion.role==='courier')
-    else carAt({ ...moving, vehicle })
+    if (motion.role) personAt(moving.p,motion.role,moving.distance*7.8,motion.role==='courier')
+    else carAt({ ...moving, vehicle, animated: true,
+      distance:moving.distance+(wheelStart?.distance ?? 0), turned:moving.turned+(wheelStart?.turned ?? 0),
+    })
   }
   tasks.sort((a,b)=>(a.p[0]+a.p[1])-(b.p[0]+b.p[1]))
   for (const task of tasks) task.draw()
@@ -511,13 +654,14 @@ export function mountScene(canvas, model, clip, onFrame, frozen) {
   ctx.setTransform(canvas.width/SCENE_WIDTH,0,0,canvas.height/SCENE_HEIGHT,0,0)
   const solid=layer(model,false)
   const before=clip?.steps.some(({event})=>event.visual.kind==='open') ? layer(model,true) : null
-  const cars=model.open ? sceneCars(model) : null
+  const cars=model.open ? sceneCars(model,clip?.parkedCars) : null
+  const renderer=model.open ? vehicleRenderer() : null
   let raf, rendered=-Infinity, lastLabel, disposed=false
   function draw(now) {
     raf = undefined
-    if (now-rendered>=32 || frozen) {
+    const frame=frozen?null:clipFrame(clip,now)
+    if (now-rendered>=(frame ? 25 : 85) || frozen) {
       rendered=now
-      const frame=frozen?null:clipFrame(clip,now)
       const key=frame?.event.id
       if (key!==lastLabel) {
         lastLabel=key
@@ -527,14 +671,14 @@ export function mountScene(canvas, model, clip, onFrame, frozen) {
       if (before && reveal<1) ctx.drawImage(before,0,0,SCENE_WIDTH,SCENE_HEIGHT)
       ctx.globalAlpha = reveal
       ctx.drawImage(solid,0,0,SCENE_WIDTH,SCENE_HEIGHT)
-      if (model.open && reveal>.13) paintTraffic(ctx,model,model.active&&!frozen?now:0,frame,cars)
+      if (model.open && reveal>.13) paintTraffic(ctx,model,model.active&&!frozen?now:0,frame,cars,renderer)
       ctx.globalAlpha = 1
     }
-    if (!frozen && (model.active || (clip?.pausedAt === undefined && clipFrame(clip,now)))) raf=requestAnimationFrame(draw)
+    if (!frozen && (model.active || (clip?.pausedAt === undefined && frame))) raf=requestAnimationFrame(draw)
   }
   draw(performance.now())
-  if (model.open && carArt.size < MODELS.length) {
-    loadArtwork().then(() => {
+  if (model.open) {
+    Promise.all([loadArtwork(),renderer?.ready(MODELS)]).then(() => {
       if (!disposed && raf === undefined) {
         rendered = -Infinity
         draw(performance.now())
