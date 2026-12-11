@@ -1,51 +1,52 @@
-export const SCENE_WIDTH = 1500
-export const SCENE_HEIGHT = 740
+export const SCENE_WIDTH = 1820
+export const SCENE_HEIGHT = 858
 
-const garageSpaces = [3.55, 11.65].flatMap(y => [17.85, 19.60, 21.35].map(x => [x, y]))
+const garageSpaces = [24.14,26.07,28,29.93].flatMap(x=>[[x,4.48],[x,13.65]])
 
 export const SHOPS = {
   hub: {
-    ox: 602, oy: 95, scale: 34.2, w: 16.30, d: 7.16, siteWidth: 24.55,
-    lane: 8.74, road: 14.86, entry: 16.12, exit: 1.18,
-    showroom: [2.7, 3.65], secondCar: [4.76, 3.15], desk: [1.62, 1.61],
-    foyer: [3.72, 4.57], pedestrianDoor: [4.42, 7.47], trial: [3.08, 11.65],
-    parts: [11.23, 1.3], partsDrop: [16.68, 11.12], partsWalk: [16.68, 1.95],
-    intake: [7.55, 11.65], waiting: [[9.75, 11.65], [11.83, 11.65]],
-    bays: [[11.55, 4.26], [13.29, 4.26], [15.03, 4.26]],
-    deliveries: [[6.56, 4.26], [8.21, 4.26], [9.86, 4.26]],
-    garage: { spaces: garageSpaces, covered: [23.03, 3.55], left: 16.92, right: 23.88,
-      lowerRight: 22.18, upperRamp: [6.43, 7.20], lowerRamp: [9.68, 10.16], end: 13.36 },
+    ox: 676, oy: 104, scale: 32.2, w: 21.83, d: 8.63, siteWidth: 33.28,
+    lane: 10.37, road: 17.42, entry: 22.16, exit: 1.18, showroomEdge: 8.38, repairEdge: 14.84,
+    exhibits: [[2.68,4.18],[4.91,3.91],[7.13,4.18]], desk: [1.62,1.64], secondDesk: [6.27,1.64],
+    foyers: [[3.66,6.34],[6.92,6.34]], pedestrianDoor: [4.28,8.84], trials: [[3.28,13.65],[5.66,13.65]],
+    parts: [16.16,1.42], secondRack: [19.14,1.42], partsDrop: [22.50,12.95], partsWalk: [22.50,2.14],
+    intakes: [[8.74,13.65],[11.06,13.65]], waiting: [[14.09,13.65],[16.51,13.65],[18.93,13.65]],
+    bays: [[16.23,5.29],[18.23,5.29],[20.23,5.29]],
+    deliveries: [[9.70,5.29],[11.73,5.29],[13.76,5.29]],
+    garage: { spaces: garageSpaces, covered: [31.95,4.48], left: 23.27, right: 32.83,
+      lowerRight: 30.85, upperRamp: [7.65,8.40], lowerRamp: [11.79,12.18], end: 15.56 },
     zones: {
-      showroom: { at: [2.95,6.23], width: 3.22, height: 6 },
-      delivery: { at: [8.21,6.23], width: 4.78, height: 6 },
-      repair: { at: [13.29,6.23], width: 4.93, height: 6 },
-      parts: { at: [13.10,2.30], width: 3.17, height: 6 },
-      trial: { at: [3.08,13.59], width: 3.15 },
-      intake: { at: [6.87,13.59], width: 3.50 },
-      waiting: { at: [10.93,13.59], width: 4.30 },
-      garage: { at: [19.88,5.62], width: 5.24, height: 5 },
+      showroom: { at: [4.64,7.69], width: 5.44, height: 6 },
+      delivery: { at: [11.73,7.69], width: 5.44, height: 6 },
+      repair: { at: [18.22,7.69], width: 5.67, height: 6 },
+      parts: { at: [17.49,2.59], width: 3.38, height: 6 },
+      trial: { at: [4.47,15.74], width: 4.41 },
+      intake: { at: [9.90,15.74], width: 4.77 },
+      waiting: { at: [16.51,15.74], width: 6.86 },
+      garage: { at: [27.27,6.78], width: 6.65, height: 5 },
     },
   },
   retail: {
-    ox: 732, oy: 131, scale: 43, w: 11.24, d: 7.16, siteWidth: 13.86,
-    lane: 8.74, road: 14.76, entry: 11.65, exit: 2.18,
-    showroom: [3.05, 3.62], secondCar: [7.15, 3.66], desk: [4.63, 1.58],
-    foyer: [4.25, 4.37], pedestrianDoor: [4.08, 7.47], trial: [5.33, 11.59],
+    ox: 902, oy: 135, scale: 43, w: 14.92, d: 8.63, siteWidth: 16.83,
+    lane: 10.37, road: 17.42, entry: 13.77, exit: 2.18, showroomEdge: 14.92,
+    exhibits: [[3.18,4.23],[6.34,4.66],[9.48,4.43]], desk: [4.63,1.65], secondDesk: [9.12,1.74],
+    foyers: [[4.66,6.46],[9.46,6.46]], pedestrianDoor: [6.04,8.84], trials: [[5.09,13.65],[8.04,13.65]],
     zones: {
-      showroom: { at: [6.24,6.23], width: 3.45, height: 6 },
-      trial: { at: [5.33,13.49], width: 3.28 },
+      showroom: { at: [7.08,7.69], width: 5.44, height: 6 },
+      trial: { at: [6.57,15.74], width: 4.75 },
     },
   },
   service: {
-    ox: 744, oy: 112, scale: 44, w: 12.82, d: 7.16, siteWidth: 14.83,
-    lane: 8.74, road: 14.77, entry: 12.86, exit: 2.3,
-    desk: [1.83, 1.65], parts: [8.2, 1.36], partsDrop: [12.52, 11.02], partsWalk: [12.52, 2.01],
-    intake: [4.36, 11.56], waiting: [[6.65, 11.56], [8.9, 11.56]], bays: [[9.86, 4.26]],
+    ox: 901, oy: 122, scale: 43, w: 15.75, d: 8.63, siteWidth: 17.68,
+    lane: 10.37, road: 17.42, entry: 15.98, exit: 2.30, showroomEdge: 6.40, repairEdge: 6.40,
+    desk: [1.83,1.65], parts: [8.20,1.42], secondRack: [11.95,1.42], partsDrop: [15.99,12.95], partsWalk: [15.99,2.14],
+    intakes: [[4.25,13.65],[6.61,13.65]], waiting: [[9.48,13.65],[11.89,13.65],[14.28,13.65]],
+    bays: [[10,5.29],[12.09,5.29],[14.18,5.29]],
     zones: {
-      repair: { at: [9.86,6.23], width: 3.99, height: 6 },
-      parts: { at: [8.32,2.92], width: 3.11, height: 6 },
-      intake: { at: [4.33,13.51], width: 3.92 },
-      waiting: { at: [8.42,13.51], width: 3.61 },
+      repair: { at: [12.10,7.69], width: 5.47, height: 6 },
+      parts: { at: [8.93,2.86], width: 3.30, height: 6 },
+      intake: { at: [5.43,15.74], width: 4.40 },
+      waiting: { at: [11.88,15.74], width: 6.66 },
     },
   },
 }
@@ -203,19 +204,22 @@ function moveBetween(l, from, to) {
 export function shopMotion(model, event, replay) {
   const l = model.layout
   const visual = event.visual
-  const { kind, slot = 0, waitingSlot, garageSlot } = visual
+  const { kind, slot = 0, waitingSlot, garageSlot, intakeSlot = 0 } = visual
   const bay = l.bays?.[slot] ?? l.bays?.[0]
   const delivery = l.deliveries?.[slot] ?? l.deliveries?.[0]
   const waiting = l.waiting?.[waitingSlot]
   const garageParking = l.garage?.spaces[garageSlot]
   const covered = l.garage?.covered
+  const foyer = l.foyers?.[slot] ?? l.foyers?.[0]
+  const trial = l.trials?.[slot] ?? l.trials?.[0]
+  const intake = l.intakes?.[kind==='intake' ? slot : intakeSlot] ?? l.intakes?.[0]
   let key = 'job:'+visual.job
   let end
   let sourceKey
   let endLift = 7
   let path
-  if (kind === 'customerIn') {
-    path = movement([l.pedestrianDoor, [l.foyer[0], l.pedestrianDoor[1]], l.foyer], { walk: true })
+  if (kind === 'customerIn' && foyer) {
+    path = movement([l.pedestrianDoor,[foyer[0],l.pedestrianDoor[1]],foyer], { walk:true })
     return { path, role: 'visitor', duration: path.duration }
   }
   if (kind === 'partsArrive' && l.parts) {
@@ -223,17 +227,17 @@ export function shopMotion(model, event, replay) {
     path = movement([l.partsDrop, l.partsWalk, shelf], { walk: true })
     return { path, role: 'courier', duration: path.duration }
   }
-  if (kind === 'testOut' || kind === 'testReturn') {
-    key = 'trial'
-    path = kind === 'testOut' ? depart(l, l.trial) : parkingApproach(l, l.trial)
-    end = kind === 'testReturn' ? l.trial : null
+  if (trial && (kind === 'testOut' || kind === 'testReturn')) {
+    key = 'trial:'+slot
+    path = kind === 'testOut' ? depart(l,trial) : parkingApproach(l,trial)
+    end = kind === 'testReturn' ? trial : null
   }
-  if (kind === 'intake') {
-    path = parkingApproach(l, l.intake)
-    end = l.intake
+  if (kind === 'intake' && intake) {
+    path = parkingApproach(l,intake)
+    end = intake
   }
   if (kind === 'repairWait') path = visual.fromIntake
-    ? waiting ? moveBetween(l, l.intake, waiting) : depart(l, l.intake)
+    ? waiting ? moveBetween(l,intake,waiting) : depart(l,intake)
     : waiting && parkingApproach(l, waiting)
   if (kind === 'repairWait') end = waiting
   if (kind === 'deliveryStart' && delivery) {
@@ -253,7 +257,7 @@ export function shopMotion(model, event, replay) {
     end = garageParking
   }
   if (kind === 'repairStart' && bay) {
-    const from = visual.fromIntake ? l.intake : waiting
+    const from = visual.fromIntake ? intake : waiting
     path = join([from ? moveBetween(l, from, bay) : parkingApproach(l, bay),
       rest(bay, Math.PI, 300), rest(bay, Math.PI, 1150, { lift: [7, 26] })])
     end = bay

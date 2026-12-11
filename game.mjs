@@ -4,7 +4,19 @@ export const DAY_TICKS = 16
 export const MINUTES_PER_TICK = 30
 export const TICK_MS = 60 * 60 * 1000 / DAY_TICKS
 export const MAX_IDLE_MS = 8 * 60 * 60 * 1000
-const GARAGE_SPACES = 6
+const INITIAL_GARAGE_SPACES = 4
+const LEGACY_GARAGE_SPACES = 6
+const INITIAL_WAITING_SPACES = 2
+
+const UPGRADES = {
+  sales: { area: '展厅', unit: '接待位', added: '新增 1 个接待位和 1 个试驾位，并摆上第 3 台展车。', limit: 2, step: 1, price: 18_000, daily: 220 },
+  delivery: { area: '提车区', unit: '提车位', added: '可多安排 1 台车同时做提车前检查。', limit: 3, step: 1, price: 20_000, daily: 280 },
+  intake: { area: '维修登记', unit: '登记位', added: '可多接待 1 台到店登记的车辆。', limit: 2, step: 1, price: 16_000, daily: 180 },
+  repair: { area: '维修区', unit: '维修台', added: '可多安排 1 台车同时维修。', limit: 3, step: 1, price: 24_000, daily: 280 },
+  garage: { area: '待售车库', unit: '车位', added: '开放 2 个车位，现有暂存车辆优先补入。', limit: 8, step: 2, price: 14_000, daily: 120 },
+  waiting: { area: '等候区', unit: '车位', added: '可多停 1 台在店等候维修的车。', limit: 3, step: 1, price: 11_000, daily: 80 },
+  parts: { area: '零件库', unit: '货架', added: '增加 1 组货架，常用零件每批补货从 3 件增加到 5 件。', limit: 2, step: 1, price: 10_000, daily: 90 },
+}
 
 export const PARTS = {
   maintenance: { name: '常用保养套件', cost: 180, price: 480 },
@@ -43,7 +55,7 @@ export const BRANCHES = {
 const INITIAL_PARTS = { maintenance: 6, electric: 4, repair: 3 }
 const SERVICE_PARTS = { maintenance: 4, electric: 2, repair: 0 }
 const CREDIT_BUFFER = 3
-const SAVE_VERSION = 6
+const SAVE_VERSION = 7
 const EXPRESS_FEE = 80
 const EXPRESS_TICKS = 2
 const STAGES = {
@@ -59,7 +71,7 @@ const CUSTOMERS = ['林女士', '周先生', '陈女士', '许先生', '李女�
 const SALES_ROTATION = ['n7', 'sylphy', 'n6', 'teana', 'nx7', 'nx8']
 const LEGACY_MODELS = { fuel: 'sylphy', electric: 'n7' }
 const initialStock = () => Object.fromEntries(MODELS.map((id) => [id, 0]))
-const emptyGarage = () => Array(GARAGE_SPACES).fill(null)
+const emptyGarage = (size = INITIAL_GARAGE_SPACES) => Array(size).fill(null)
 
 function restoreModels(state) {
   const stock = initialStock()
@@ -155,22 +167,31 @@ function restoreCashEntries(events) {
 
 export function restoreGame(state) {
   if (state.version >= SAVE_VERSION) return state
-  if (state.version === 1) restoreModels(state)
-  if (state.version < 4) restorePayments(state)
-  restoreCashEntries(state.events)
-  if (!state.garage) {
-    const garage = MODELS.filter((vehicle) => state.vehicles[vehicle] > 0)
-    for (const vehicle of MODELS) {
-      for (let unit = 1; unit < state.vehicles[vehicle] && garage.length < GARAGE_SPACES; unit += 1) garage.push(vehicle)
+  if (state.version < 6) {
+    if (state.version === 1) restoreModels(state)
+    if (state.version < 4) restorePayments(state)
+    restoreCashEntries(state.events)
+    if (!state.garage) {
+      const garage = MODELS.filter((vehicle) => state.vehicles[vehicle] > 0)
+      for (const vehicle of MODELS) {
+        for (let unit = 1; unit < state.vehicles[vehicle] && garage.length < LEGACY_GARAGE_SPACES; unit += 1) garage.push(vehicle)
+      }
+      state.garage = emptyGarage(LEGACY_GARAGE_SPACES)
+      garage.forEach((vehicle, slot) => { state.garage[slot] = vehicle })
     }
-    state.garage = emptyGarage()
-    garage.forEach((vehicle, slot) => { state.garage[slot] = vehicle })
+    for (const [shop, { capacity }] of Object.entries(state.stores)) {
+      for (const resource of Object.keys(capacity)) {
+        jobsInSlots(state, shop, resource).forEach((job, slot) => { if (job) job.slot = slot })
+      }
+      if (capacity.repair) parkWaiting(state, shop)
+    }
   }
-  for (const [shop, { capacity }] of Object.entries(state.stores)) {
-    for (const resource of Object.keys(capacity)) {
-      jobsInSlots(state, shop, resource).forEach((job, slot) => { if (job) job.slot = slot })
-    }
-    if (capacity.repair) parkWaiting(state, shop)
+  if (state.stores.hub) state.stores.hub.capacity.garage = state.garage.length
+  else state.garage = emptyGarage()
+  for (const { capacity } of Object.values(state.stores)) {
+    if (!capacity.repair) continue
+    capacity.waiting = INITIAL_WAITING_SPACES
+    capacity.parts = 1
   }
   state.version = SAVE_VERSION
   state.revision += 1
@@ -265,10 +286,11 @@ function startBusiness(state, site, team) {
   state.cash += charges.reduce((sum, line) => sum + line.amount, 0)
   state.site = site
   state.stores.hub = newStore('hub', place.name + '全功能店', place.fixed + staff.fixed,
-    { sales: 1, delivery: staff.delivery, intake: 1, repair: staff.repair }, { ...INITIAL_PARTS })
+    { sales:1, delivery:staff.delivery, intake:1, repair:staff.repair, garage:INITIAL_GARAGE_SPACES,
+      waiting:INITIAL_WAITING_SPACES, parts:1 }, { ...INITIAL_PARTS })
   state.vehicles = { ...initialStock(), sylphy: 1, n7: 1 }
   state.garage[1] = 'n7'
-  state.garage[4] = 'sylphy'
+  state.garage[3] = 'sylphy'
   const first = addJob(state, 'hub', 'delivery', 1, {
     customer: '林女士', vehicle: 'sylphy', promise: 3, title: '第一次给客户交车',
   })
@@ -419,6 +441,7 @@ function completeTask(state, job) {
       job.authorized = true
       job.stage = 'repair'
       job.atIntake = true
+      job.intakeSlot = job.slot ?? 0
       break
     case 'repair': {
       const part = PARTS[job.part]
@@ -468,6 +491,40 @@ function canSpend(state, amount, extraDaily = 0) {
   return state.cash - amount >= (fixedCost(state) + extraDaily) * CREDIT_BUFFER
 }
 
+export function shopUpgrade(state, shop, resource) {
+  if (!Object.hasOwn(UPGRADES,resource) || !Object.hasOwn(state.stores,shop)) return null
+  const capacity = state.stores[shop].capacity[resource]
+  if (!capacity) return null
+  const option = UPGRADES[resource]
+  const increase = Math.min(option.step,option.limit-capacity)
+  return { ...option, capacity, increase, affordable: canSpend(state,option.price,option.daily) }
+}
+
+function upgradeShop(state, { shop, resource, capacity }) {
+  const option = shopUpgrade(state,shop,resource)
+  if (!option) return '这家门店没有这个扩建项目'
+  if (capacity !== undefined && option.capacity !== capacity) return '这个区域的容量已更新，请查看最新情况'
+  if (option.increase <= 0) return '这个区域的预留位置已全部启用'
+  if (!option.affordable) return '留够三天固定开销后，余额还不够扩建'
+  const store = state.stores[shop]
+  state.cash -= option.price
+  store.fixed += option.daily
+  store.capacity[resource] += option.increase
+  if (resource === 'garage') {
+    const available = { ...state.vehicles }
+    for (const id of state.garage) if (id) available[id] -= 1
+    for (let i=0; i<option.increase; i+=1) {
+      const id = MODELS.find(model => available[model]>0)
+      if (id) available[id] -= 1
+      state.garage.push(id ?? null)
+    }
+  }
+  log(state,shop,option.area+'扩建完成',option.added+' 每天固定开销增加 ¥'+option.daily+'。','milestone',
+    { kind:'upgrade', resource, slot:option.capacity },undefined,[charge(option.area+'扩建费',option.price)])
+  dispatch(state)
+  return ''
+}
+
 function coverCosts(state, amount) {
   state.cash -= amount
   count(state, 'costs', amount)
@@ -485,7 +542,8 @@ function supplyVehicle(state, vehicle) {
   return ''
 }
 
-function supplyPart(state, shop, part, amount = 3) {
+function supplyPart(state, shop, part) {
+  const amount = state.stores[shop].capacity.parts === 2 ? 5 : 3
   const cost = PARTS[part].cost * amount
   if (state.shipments.some((s) => s.shop === shop && s.part === part && !s.jobId)) return '这款零件已有一批在送来'
   if (!canSpend(state, cost)) return '留够开店的钱后，余额还不够买这批零件'
@@ -619,12 +677,10 @@ function scheduleJob(state, job, at) {
 const SHOW_START = { test: ['出发试驾', 'testOut'], delivery: ['的新车开到提车区', 'deliveryStart'],
   intake: ['到店登记维修', 'intake'], repair: ['的车开上维修台', 'repairStart'] }
 
-const WAITING_SPACES = 2
-
 function parkWaiting(state, shop, animate = false) {
   const waiting = state.jobs.filter((job) =>
     job.shop === shop && job.stage === 'repair' && job.completed === null && job.until === null)
-  const free = Array.from({ length: WAITING_SPACES }, (_, index) => index)
+  const free = Array.from({ length: state.stores[shop].capacity.waiting ?? INITIAL_WAITING_SPACES }, (_, index) => index)
     .filter((slot) => !waiting.some((job) => job.waitingSlot === slot))
   for (const job of waiting) {
     if (job.waitingSlot !== undefined) continue
@@ -632,10 +688,11 @@ function parkWaiting(state, shop, animate = false) {
     const slot = free.shift()
     if (slot === undefined && !arrived) continue
     if (slot !== undefined) job.waitingSlot = slot
-    delete job.atIntake
     if (animate) log(state, shop, job.customer + '的车等候维修',
       slot === undefined ? '店前位置已满，先停到场外等候。' : '车辆已安排到等候车位。', 'service',
-      showJob(job, 'repairWait', { waitingSlot: slot, fromIntake: arrived }))
+      showJob(job, 'repairWait', { waitingSlot: slot, fromIntake: arrived, intakeSlot: job.intakeSlot }))
+    delete job.atIntake
+    delete job.intakeSlot
   }
 }
 
@@ -686,12 +743,13 @@ export function jobAppointments(state) {
 function recordStart(state, job, garageSlot) {
   const cue = SHOW_START[job.stage]
   if (!cue) return
-  const extra = job.stage === 'repair' ? { waitingSlot: job.waitingSlot, fromIntake: Boolean(job.atIntake) } :
+  const extra = job.stage === 'repair' ? { waitingSlot: job.waitingSlot, fromIntake: Boolean(job.atIntake), intakeSlot: job.intakeSlot } :
     job.stage === 'delivery' ? { garageSlot } : undefined
   log(state, job.shop, job.customer + cue[0], VEHICLES[job.vehicle].name + ' · ' + jobTitle(job),
     job.part ? 'service' : 'sales', showJob(job, cue[1], extra),
     job.part || job.stage === 'delivery' ? jobBilling(job) : undefined)
   delete job.atIntake
+  delete job.intakeSlot
   delete job.waitingSlot
 }
 
@@ -813,7 +871,7 @@ function openBranch(state, key) {
   const isRetail = key === 'retail'
   state.cash -= offer.setup
   state.stores[key] = newStore(key, offer.name, offer.fixed,
-    isRetail ? { sales: 1 } : { intake: 1, repair: 1 },
+    isRetail ? { sales:1 } : { intake:1, repair:1, waiting:INITIAL_WAITING_SPACES, parts:1 },
     isRetail ? {} : { ...SERVICE_PARTS })
   seedShop(state, key, dayOf(state.tick), true)
   const first = state.jobs.find((job) => job.shop === key && job.stage === 'intake')
@@ -883,22 +941,8 @@ export function act(state, action) {
     error = job ? requestPart(state, job, action.method) : '这辆车的零件已经安排好了'
   } else if (action.type === 'stock' && Object.hasOwn(VEHICLES, action.vehicle)) {
     error = supplyVehicle(state, action.vehicle)
-  } else if (action.type === 'upgrade' && action.shop === 'hub' && ['repair', 'delivery'].includes(action.resource)) {
-    const shop = state.stores.hub
-    const repair = action.resource === 'repair'
-    const price = repair ? 24_000 : 20_000
-    const label = repair ? '加了一张维修台' : '加了一个提车位'
-    if (shop.capacity[action.resource] >= 3 || !canSpend(state, price, 280)) {
-      error = shop.capacity[action.resource] >= 3 ? '这个区域最多放 3 个位置' : '留够开店的钱后，余额还不够增加位置'
-    } else {
-      state.cash -= price
-      shop.fixed += 280
-      shop.capacity[action.resource] += 1
-      log(state, 'hub', label, '店里现在能多接待一辆车，每天开销增加 ¥280。', 'milestone',
-        { kind: 'upgrade', resource: action.resource, slot: shop.capacity[action.resource] - 1 }, undefined,
-        [charge(repair ? '维修台设备款' : '新增提车位费用', price)])
-      dispatch(state)
-    }
+  } else if (action.type === 'upgrade') {
+    error = upgradeShop(state,action)
   } else {
     error = '这项安排已处理或暂时不可用'
   }

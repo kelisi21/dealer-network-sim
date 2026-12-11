@@ -1,15 +1,17 @@
 import {
   BRANCHES, DAY_TICKS, MINUTES_PER_TICK, PARTS, SITES, TEAMS, TICK_MS,
   clockCredit, dayOf, expansion, fixedCost, jobAppointments, jobBilling, jobStatus, jobTiming, jobTitle, moment, needsPart, openingCost, partOptions,
-  scheduleChoices, timeOf, waitingForParts,
-} from './game.mjs?v=8'
-import { loadGame } from './storage.mjs?v=8'
+  scheduleChoices, shopUpgrade, timeOf, waitingForParts,
+} from './game.mjs?v=13'
+import { loadGame } from './storage.mjs?v=13'
 import { drawMap } from './map.mjs?v=4'
-import { SCENE_HEIGHT, SCENE_WIDTH, appointmentSpot, clipFrame, describeScene, hasRoute, makeClip, motionTitle, mountScene, replayable } from './scene.mjs?v=12'
+import { SCENE_HEIGHT, SCENE_WIDTH, appointmentSpot, clipFrame, describeScene, hasRoute, makeClip, motionTitle, mountScene, replayable } from './scene.mjs?v=13'
+import { shopCamera } from './shop-camera.mjs?v=13'
 import { VEHICLES, vehicleImage } from './vehicles.mjs?v=4'
 import { LESSONS, readLesson, saveLesson } from './tutorial.mjs?v=7'
 
 const view = document.querySelector('#view')
+const attachCamera = shopCamera(view)
 const clock = document.querySelector('#clock')
 const message = document.querySelector('#message')
 const navigation = document.querySelector('.navigation')
@@ -25,9 +27,6 @@ let selectedShop = 'hub'
 let inspected = null
 let editingAppointment = null
 let locatedAppointment = null
-let zoomedShop = null
-let cameraDrag = null
-let suppressSceneClick = false
 let clip = null
 let stopDrawing
 let catchUp
@@ -339,7 +338,7 @@ function partsSheet(jobs, jobId) {
     `<button type="button" class="button sheet-item" data-inspect="parts:${job.id}">
       <span><b>${job.customer}</b><small>${PARTS[job.part].name}</small></span><span>${job.eta === null ? '安排送件' : '查看到货'}</span>
     </button>`).join('') + '</div>' : ''
-  return sheet('零件库', '查看库存、补货和送件。', inventory('parts') + list)
+  return sheet('零件库', '查看库存、补货和送件。', upgradeDetails('parts') + inventory('parts') + list)
 }
 
 function policyToggle(key, title, detail, disabled = false) {
@@ -357,6 +356,22 @@ function management() {
       '别店有货时，店员会安排送货，并告诉车主何时能取车。' : '先由你安排一次送零件，等零件到店后就能开启。', !transferReady)}`
 }
 
+function upgradeDetails(resource, confirm = false) {
+  const option = shopUpgrade(state,selectedShop,resource)
+  if (!option) return ''
+  const { area, unit, capacity, limit, increase, price, daily, added, affordable } = option
+  const usage = '已启用 '+capacity+' / '+limit+' 个'+unit
+  if (!confirm) return '<div class="area-capacity"><small>'+usage+'</small>' +
+    (increase > 0 ? '<button type="button" class="button small" data-inspect="upgrade:'+resource+'">查看扩建</button>' : '')+'</div>'
+  if (increase <= 0) return '<p class="quiet">'+usage+'，预留位置已全部启用。</p>'
+  return '<p class="desk-intro">'+usage+'。'+added+'</p><dl class="upgrade-costs">' +
+    '<div><dt>扩建费</dt><dd>'+money(price)+'</dd></div>' +
+    '<div><dt>每天增加固定开销</dt><dd>'+money(daily)+'</dd></div></dl>' +
+    (affordable ? '' : '<p class="quiet">留足三天固定开销后，余额还不够扩建。</p>') +
+    action('upgrade','启用'+area+'预留区','data-shop="'+selectedShop+'" data-resource="'+resource+
+      '" data-capacity="'+capacity+'"'+(affordable?'':' disabled'),'primary sheet-link')
+}
+
 function fieldDetails(model) {
   if (!inspected) {
     const recent = state.events.filter((event) => event.shop === selectedShop).slice(0, 3)
@@ -367,6 +382,11 @@ function fieldDetails(model) {
       eventList(recent, { detailed: false }) + '<button type="button" class="text-button" data-page="records">查看经营记录 ↗</button></section>'
   }
   const { jobs } = model
+  if (inspected.startsWith('upgrade:')) {
+    const resource = inspected.slice(8)
+    const option = shopUpgrade(state,selectedShop,resource)
+    if (option) return sheet('扩建'+option.area, '', upgradeDetails(resource,true))
+  }
   if (inspected.startsWith('job:')) {
     return jobSheet(state.jobs.find(({id})=>id===Number(inspected.split(':')[1])))
   }
@@ -375,37 +395,36 @@ function fieldDetails(model) {
   if (inspected.startsWith('garage:')) return modelDetails(inspected.slice(7), true)
   if (inspected === 'sales') {
     return sheet('看车和试驾', '点顾客查看接待进度。',
+      upgradeDetails('sales') +
       groupJobs(jobs.filter(({stage})=>['lead','test','contract','handoff'].includes(stage)), '目前没有顾客等着试驾。有预约后会出现在这里。') +
       '<button type="button" class="button sheet-link" data-inspect="cars">看看店里有哪些车</button>')
   }
   if (inspected === 'delivery') {
     return sheet('顾客提车区', '新车到店、顾客付好款、店员检查完车辆后，就能交给顾客。',
-      groupJobs(jobs.filter(({stage})=>stage==='delivery'),'现在没有人来提车。') +
-      action('upgrade', '加一个提车位 · ' + money(20_000), 'data-shop="hub" data-resource="delivery"', 'sheet-link'))
+      upgradeDetails('delivery') + groupJobs(jobs.filter(({stage})=>stage==='delivery'),'现在没有人来提车。'))
   }
-  if (inspected === 'garage') return sheet('待售车库', '查看库存、单车进价和到车时间。', inventory('garage'))
+  if (inspected === 'garage') return sheet('待售车库', '查看库存、单车进价和到车时间。', upgradeDetails('garage')+inventory('garage'))
   if (inspected === 'parts') return partsSheet(jobs)
   if (inspected.startsWith('parts:')) return partsSheet(jobs, Number(inspected.slice(6)))
   if (inspected === 'staff') return sheet('交给店员做', '开启后，店员会按下面的安排自动处理，包括你离开的时候。', management())
   if (inspected === 'repair') {
     const bays = model.bays.map(({job},i) =>
-      '<button type="button" class="sheet-item" data-inspect="' + (job?'job:'+job.id:'bay:'+i) + '">' +
+      '<button type="button" class="button sheet-item" data-inspect="' + (job?'job:'+job.id:'bay:'+i) + '">' +
       '<b>' + (i+1) + ' 号维修台</b><span>' + (job?job.customer+' · 维修中':'空闲') + '</span></button>').join('')
-    return sheet('维修区', '选择维修台查看工单或安排车辆。', '<div class="sheet-list">' + bays + '</div>')
+    return sheet('维修区', '选择维修台查看工单或安排车辆。', upgradeDetails('repair')+'<div class="sheet-list">' + bays + '</div>')
   }
   if (inspected === 'waiting') return sheet('等候区', '车辆在这里等零件或空闲的维修台。',
-    groupJobs(model.waiting.map(({job})=>job),'现在没有在店等候的车辆。'))
+    upgradeDetails('waiting') + groupJobs(model.waiting.map(({job})=>job),'现在没有在店等候的车辆。'))
   const bay = inspected.startsWith('bay:') ? Number(inspected.split(':')[1]) : null
   const repair = jobs.filter((job)=>job.stage==='intake'||(job.stage==='repair'&&job.until===null))
-  if (bay === null) return sheet('维修登记', '店员在这里确认车主想做哪些检查、保养或维修。', groupJobs(repair,'现在没有车等着登记。'))
+  if (bay === null) return sheet('维修登记', '店员在这里确认车主想做哪些检查、保养或维修。',
+    upgradeDetails('intake')+groupJobs(repair,'现在没有车等着登记。'))
   const repairChoices = repair.length ? '<div class="sheet-list">' + repair.slice(0,6).map((job)=>
     action('bay', `<span><b>${job.customer}</b><small>${jobTitle(job)}</small></span>
       <span class="job-summary"><span>安排到这台</span>${jobPayment(job)}</span>`,
       'data-job="' + job.id + '" data-bay="' + bay + '"', 'sheet-item')).join('') + '</div>' :
     '<p class="quiet">这张维修台空着。车到店、零件齐了才能开工。</p>'
-  const upgrade = selectedShop === 'hub' ? action('upgrade', '加一张维修台 · ' + money(24_000),
-    'data-shop="hub" data-resource="repair"', 'sheet-link') : ''
-  return sheet((bay+1) + ' 号维修台', '选一辆车，让技师在这里修。', repairChoices + upgrade)
+  return sheet((bay+1) + ' 号维修台', '选一辆车，让技师在这里修。', repairChoices + upgradeDetails('repair'))
 }
 
 function operatingClock() {
@@ -449,40 +468,44 @@ function tutorialBand() {
   </section>`
 }
 
+function spotMarkup(spot, located = false) {
+  const { key,label,name,status='',x,y,w,h,path,repair,secondary,zone,reserve,actor,spot:id,visitor } = spot
+  const guided = selectedShop==='hub' && ((lesson===1 && zone==='showroom') ||
+    (lesson===2 && (zone==='repair'||repair)) || (lesson===3 && zone==='parts'))
+  return `
+    <button type="button" data-inspect="${key}" aria-label="${name}" aria-pressed="${inspected===key}"
+      ${repair?'data-repair':''} ${zone?'data-zone="'+zone+'"':''} ${reserve?'data-reserve="'+reserve+'"':''}
+      ${actor?'data-actor="'+actor+'"':''} ${id?'data-spot="'+id+'"':''} ${visitor?'data-visitor="'+visitor+'"':''}
+      ${located?'data-located':''}
+      class="scene-spot ${status} ${secondary?'secondary-spot':''} ${guided?'guided-target':''}"
+      style="left:${x/SCENE_WIDTH*100}%;top:${y/SCENE_HEIGHT*100}%;width:${w/SCENE_WIDTH*100}%;height:${h/SCENE_HEIGHT*100}%">
+      <svg viewBox="0 0 ${w} ${h}" aria-hidden="true" focusable="false"><path d="${path}"></path></svg>
+      ${label?'<span>'+label+'</span>':''}
+    </button>`
+}
+
 function overview(model) {
   const panel = model.open ? fieldDetails(model) : openShop()
   const title = model.open ? state.stores[selectedShop].name : '开起第一家店'
-  const zoomed = model.open && zoomedShop === selectedShop
   const destination = locatedAppointment && appointmentSpot(model, locatedAppointment)
-  const markers = model.targets.map((spot) => {
-    const { key, label, name, status, x, y, repair, secondary, zone, zoneWidth } = spot
-    return `
-    <button type="button" data-inspect="${key}" aria-label="${name}" aria-pressed="${inspected===key}"
-      ${repair?'data-repair':''}
-      ${zone?'data-zone="'+zone+'"':''}
-      ${spot === destination ? 'data-located' : ''}
-      class="scene-spot ${status} ${label?'labelled':''} ${secondary?'secondary-spot':''} ${selectedShop==='hub' && ((lesson===1 && zone==='showroom') || (lesson===2 && (zone==='repair'||repair)) || (lesson===3 && zone==='parts'))?'guided-target':''}"
-      style="--x:${x}%;--y:${y}%${zone?';--zone-width:'+zoneWidth+'%':''}">
-      ${label ? '<span>' + label + '</span>' : ''}
-    </button>`
-  }).join('')
   return `<section class="stage-card" aria-labelledby="stage-name">
     ${tutorialBand()}
     <div class="stage-layout" style="--scene-ratio:${SCENE_WIDTH} / ${SCENE_HEIGHT}">
     <div class="shop-stage">
-      <div class="shop-camera${zoomed ? ' zoomed' : ''}" data-shop="${selectedShop}"${zoomed ? ' tabindex="0" role="region" aria-label="门店画面，拖动或用方向键移动"' : ''}>
+      <div class="shop-camera" data-shop="${selectedShop}"${model.open ? ' tabindex="0" role="region" aria-label="门店画面，按住拖动，滚轮缩放，键盘可用方向键、加减键和 0"' : ''}>
         <div class="shop-world">
           <canvas id="shop-ground" width="${SCENE_WIDTH}" height="${SCENE_HEIGHT}" aria-hidden="true"></canvas>
           <canvas id="shop-scene" width="${SCENE_WIDTH}" height="${SCENE_HEIGHT}" aria-hidden="true"></canvas>
-          <div class="scene-spots">${markers}</div>
+          <div class="scene-spots">${model.targets.map(spot=>spotMarkup(spot,spot===destination)).join('')}
+            ${model.open ? '<button type="button" class="scene-spot" data-motion-spot aria-label="查看进行中的业务" hidden><svg aria-hidden="true" focusable="false"><path></path></svg></button>' : ''}
+          </div>
         </div>
       </div>
       <div class="stage-title">
         <h1 id="stage-name">${title}</h1>
-        <p>${zoomed ? '按住画面拖动，点车辆或地面标识查看详情' : model.open ? '点车辆或地面标识查看详情' : '先选店址，决定能同时接待多少辆车'}</p>
+        <p>${model.open ? '<span class="mouse-help">按住拖动 · 滚轮缩放</span><span class="touch-help">单指拖动 · 双指缩放</span> · 点物体查看详情' : '先选店址，决定能同时接待多少辆车'}</p>
       </div>
       <div class="motion-caption" data-playing hidden role="status"></div>
-      ${model.open ? `<button type="button" class="button scene-zoom" data-zoom aria-pressed="${zoomed}">${zoomed ? '恢复全景' : '放大画面'}</button>` : ''}
     </div>
     <aside class="stage-sheet" data-panel="${selectedShop}:${inspected ?? 'overview'}" aria-label="门店信息">${panel}</aside>
     </div>
@@ -681,8 +704,7 @@ function render({ centerAppointment = false } = {}) {
   const keepFocus = focused instanceof HTMLButtonElement && view.contains(focused) ? { ...focused.dataset } : null
   const detailOpen = view.querySelector('.floor-details')?.open
   const oldPanel = view.querySelector('.stage-sheet')
-  const oldCamera = view.querySelector('.shop-camera.zoomed')
-  const cameraPosition = oldCamera ? [oldCamera.scrollLeft, oldCamera.scrollTop] : null
+  const oldCamera = view.querySelector('.shop-camera')
   const scroll = oldPanel?.firstElementChild.scrollTop
   navigation.querySelectorAll('[data-page]').forEach((tab) => {
     if (tab.dataset.page === page) tab.setAttribute('aria-current', 'page')
@@ -697,21 +719,9 @@ function render({ centerAppointment = false } = {}) {
   updateClock()
   view.setAttribute('aria-busy', 'false')
   const newPanel = view.querySelector('.stage-sheet')
-  const camera = view.querySelector('.shop-camera.zoomed')
-  if (camera) {
-    if (!centerAppointment && oldCamera?.dataset.shop === camera.dataset.shop) {
-      camera.scrollTo(...cameraPosition)
-    } else {
-      const destination = camera.querySelector('[data-located]')?.getBoundingClientRect()
-      const bounds = camera.getBoundingClientRect()
-      camera.scrollTo(
-        destination ? camera.scrollLeft + destination.x - bounds.x + (destination.width - bounds.width)/2 : (camera.scrollWidth - bounds.width)/2,
-        destination ? camera.scrollTop + destination.y - bounds.y + (destination.height - bounds.height)/2 : (camera.scrollHeight - bounds.height)/2,
-      )
-    }
-    if (cameraDrag?.shop === selectedShop && cameraDrag.moved) camera.classList.add('dragging')
-    if (oldCamera && focused === oldCamera) camera.focus({ preventScroll: true })
-  }
+  const camera = view.querySelector('.shop-camera')
+  attachCamera(camera,centerAppointment ? camera?.querySelector('[data-located]') : null)
+  if (camera && focused === oldCamera) camera.focus({ preventScroll: true })
   if (oldPanel && newPanel?.dataset.panel === oldPanel.dataset.panel) newPanel.firstElementChild.scrollTop = scroll
   if (detailOpen && view.querySelector('.floor-details')) view.querySelector('.floor-details').open = true
   const film = clip?.page===page && clip?.shop===selectedShop ? clip : null
@@ -774,6 +784,11 @@ async function performRequest(nextAction) {
         showMessage('已约好 ' + moment(nextAction.at))
       }
       if (nextAction.type === 'bay') showMessage('已安排在 ' + (nextAction.bay+1) + ' 号维修台')
+      if (nextAction.type === 'upgrade') {
+        const option = shopUpgrade(state,nextAction.shop,nextAction.resource)
+        if (selectedShop===nextAction.shop && inspected==='upgrade:'+nextAction.resource) inspected = nextAction.resource
+        showMessage(option.area+'扩建完成')
+      }
     }
     if (nextAction || previous?.revision !== state.revision || result.catchUp) {
       showNewBusiness(previous, result)
@@ -828,44 +843,6 @@ function locateAppointment({ appointmentJob, location }) {
   view.querySelector('[data-located]')?.focus({ preventScroll: true })
 }
 
-document.addEventListener('pointerdown', (event) => {
-  if (!event.isPrimary || event.button !== 0) return
-  suppressSceneClick = false
-  const camera = event.target.closest('.shop-camera.zoomed')
-  cameraDrag = camera ? {
-    shop: camera.dataset.shop, pointer: event.pointerId, x: event.clientX, y: event.clientY,
-    left: camera.scrollLeft, top: camera.scrollTop, moved: false,
-  } : null
-})
-
-document.addEventListener('pointermove', (event) => {
-  if (cameraDrag?.pointer !== event.pointerId) return
-  const camera = view.querySelector('.shop-camera.zoomed')
-  if (camera?.dataset.shop !== cameraDrag.shop) return
-  const dx = event.clientX - cameraDrag.x
-  const dy = event.clientY - cameraDrag.y
-  if (!cameraDrag.moved) {
-    if (Math.hypot(dx, dy) < 6) return
-    cameraDrag.moved = true
-    suppressSceneClick = true
-    view.setPointerCapture(event.pointerId)
-    camera.classList.add('dragging')
-  }
-  camera.scrollTo(cameraDrag.left - dx, cameraDrag.top - dy)
-})
-
-function endCameraDrag(event) {
-  if (cameraDrag?.pointer !== event.pointerId) return
-  view.querySelector('.shop-camera.dragging')?.classList.remove('dragging')
-  cameraDrag = null
-}
-
-document.addEventListener('pointerup', endCameraDrag)
-document.addEventListener('pointercancel', endCameraDrag)
-view.addEventListener('lostpointercapture', (event) => {
-  if (event.target === view) endCameraDrag(event)
-})
-
 function changeLesson(step) {
   lesson = step
   saveLesson(step)
@@ -909,7 +886,6 @@ function handleTutorial(action) {
 document.addEventListener('click', (event) => {
   if (!state) return
   const button = event.target.closest('button')
-  if (suppressSceneClick && event.detail > 0 && button?.matches('.scene-spot')) return
   const row = event.target.closest('[data-appointment-job]')
   if (row && (!button || button.hasAttribute('data-locate-appointment'))) {
     locateAppointment(row.dataset)
@@ -935,9 +911,6 @@ document.addEventListener('click', (event) => {
     if (state.stores[selectedShop] || selectedShop==='hub') page='overview'
     render()
     if (page==='overview') window.scrollTo({ top: 0 })
-  } else if (data.zoom !== undefined) {
-    zoomedShop = zoomedShop === selectedShop ? null : selectedShop
-    render()
   } else if (data.editAppointment !== undefined) {
     const jobId = Number(data.editAppointment)
     editingAppointment = editingAppointment === jobId ? null : jobId
@@ -960,17 +933,12 @@ document.addEventListener('click', (event) => {
     selection[data.setting] = data.value
     render()
   } else if (data.act) {
-    synchronize({ ...data, ...selection, type: data.act, job: Number(data.job), at: Number(data.at), bay: Number(data.bay) })
+    synchronize({ ...data, ...selection, type: data.act, job: Number(data.job), at: Number(data.at), bay: Number(data.bay),
+      capacity: data.capacity===undefined ? undefined : Number(data.capacity) })
   }
 })
 document.addEventListener('keydown', (event) => {
   if (event.key==='Escape' && inspected) setInspection(null)
-  if (!event.target.matches('.shop-camera.zoomed')) return
-  const offset = { ArrowLeft: [-64, 0], ArrowRight: [64, 0], ArrowUp: [0, -64], ArrowDown: [0, 64] }[event.key]
-  if (offset) {
-    event.preventDefault()
-    event.target.scrollBy(...offset)
-  }
 })
 
 document.addEventListener('visibilitychange', () => {
