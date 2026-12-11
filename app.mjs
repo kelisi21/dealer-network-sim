@@ -5,7 +5,7 @@ import {
 } from './game.mjs?v=8'
 import { loadGame } from './storage.mjs?v=8'
 import { drawMap } from './map.mjs?v=4'
-import { SCENE_HEIGHT, SCENE_WIDTH, appointmentSpot, clipFrame, describeScene, hasRoute, makeClip, motionTitle, mountScene, replayable } from './scene.mjs?v=11'
+import { SCENE_HEIGHT, SCENE_WIDTH, appointmentSpot, clipFrame, describeScene, hasRoute, makeClip, motionTitle, mountScene, replayable } from './scene.mjs?v=12'
 import { VEHICLES, vehicleImage } from './vehicles.mjs?v=4'
 import { LESSONS, readLesson, saveLesson } from './tutorial.mjs?v=7'
 
@@ -387,6 +387,14 @@ function fieldDetails(model) {
   if (inspected === 'parts') return partsSheet(jobs)
   if (inspected.startsWith('parts:')) return partsSheet(jobs, Number(inspected.slice(6)))
   if (inspected === 'staff') return sheet('交给店员做', '开启后，店员会按下面的安排自动处理，包括你离开的时候。', management())
+  if (inspected === 'repair') {
+    const bays = model.bays.map(({job},i) =>
+      '<button type="button" class="sheet-item" data-inspect="' + (job?'job:'+job.id:'bay:'+i) + '">' +
+      '<b>' + (i+1) + ' 号维修台</b><span>' + (job?job.customer+' · 维修中':'空闲') + '</span></button>').join('')
+    return sheet('维修区', '选择维修台查看工单或安排车辆。', '<div class="sheet-list">' + bays + '</div>')
+  }
+  if (inspected === 'waiting') return sheet('等候区', '车辆在这里等零件或空闲的维修台。',
+    groupJobs(model.waiting.map(({job})=>job),'现在没有在店等候的车辆。'))
   const bay = inspected.startsWith('bay:') ? Number(inspected.split(':')[1]) : null
   const repair = jobs.filter((job)=>job.stage==='intake'||(job.stage==='repair'&&job.until===null))
   if (bay === null) return sheet('维修登记', '店员在这里确认车主想做哪些检查、保养或维修。', groupJobs(repair,'现在没有车等着登记。'))
@@ -446,21 +454,21 @@ function overview(model) {
   const title = model.open ? state.stores[selectedShop].name : '开起第一家店'
   const zoomed = model.open && zoomedShop === selectedShop
   const destination = locatedAppointment && appointmentSpot(model, locatedAppointment)
-  const affordance = { hub: '点车辆、维修台或零件库，看看可以做什么', retail: '点展车查看车型，点顾客安排试驾', service: '点车辆看维修进度，点空维修台安排车辆' }
   const markers = model.targets.map((spot) => {
-    const { key, label, name, status, x, y, repair, secondary } = spot
+    const { key, label, name, status, x, y, repair, secondary, zone, zoneWidth } = spot
     return `
     <button type="button" data-inspect="${key}" aria-label="${name}" aria-pressed="${inspected===key}"
       ${repair?'data-repair':''}
+      ${zone?'data-zone="'+zone+'"':''}
       ${spot === destination ? 'data-located' : ''}
-      class="scene-spot ${status} ${label?'labelled':''} ${secondary?'secondary-spot':''} ${selectedShop==='hub' && ((lesson===1 && key==='sales') || (lesson===2 && repair) || (lesson===3 && key==='parts'))?'guided-target':''}"
-      style="--x:${x}%;--y:${y}%">
+      class="scene-spot ${status} ${label?'labelled':''} ${secondary?'secondary-spot':''} ${selectedShop==='hub' && ((lesson===1 && zone==='showroom') || (lesson===2 && (zone==='repair'||repair)) || (lesson===3 && zone==='parts'))?'guided-target':''}"
+      style="--x:${x}%;--y:${y}%${zone?';--zone-width:'+zoneWidth+'%':''}">
       ${label ? '<span>' + label + '</span>' : ''}
     </button>`
   }).join('')
   return `<section class="stage-card" aria-labelledby="stage-name">
     ${tutorialBand()}
-    <div class="stage-layout">
+    <div class="stage-layout" style="--scene-ratio:${SCENE_WIDTH} / ${SCENE_HEIGHT}">
     <div class="shop-stage">
       <div class="shop-camera${zoomed ? ' zoomed' : ''}" data-shop="${selectedShop}"${zoomed ? ' tabindex="0" role="region" aria-label="门店画面，拖动或用方向键移动"' : ''}>
         <div class="shop-world">
@@ -471,7 +479,7 @@ function overview(model) {
       </div>
       <div class="stage-title">
         <h1 id="stage-name">${title}</h1>
-        <p>${zoomed ? '按住画面拖动，点车辆或区域查看详情' : model.open ? affordance[model.id] : '先选店址，决定能同时接待多少辆车'}</p>
+        <p>${zoomed ? '按住画面拖动，点车辆或地面标识查看详情' : model.open ? '点车辆或地面标识查看详情' : '先选店址，决定能同时接待多少辆车'}</p>
       </div>
       <div class="motion-caption" data-playing hidden role="status"></div>
       ${model.open ? `<button type="button" class="button scene-zoom" data-zoom aria-pressed="${zoomed}">${zoomed ? '恢复全景' : '放大画面'}</button>` : ''}
@@ -697,8 +705,8 @@ function render({ centerAppointment = false } = {}) {
       const destination = camera.querySelector('[data-located]')?.getBoundingClientRect()
       const bounds = camera.getBoundingClientRect()
       camera.scrollTo(
-        destination ? destination.x + (destination.width - bounds.width)/2 - bounds.x : (camera.scrollWidth - bounds.width)/2,
-        destination ? destination.y + (destination.height - bounds.height)/2 - bounds.y : (camera.scrollHeight - bounds.height)/2,
+        destination ? camera.scrollLeft + destination.x - bounds.x + (destination.width - bounds.width)/2 : (camera.scrollWidth - bounds.width)/2,
+        destination ? camera.scrollTop + destination.y - bounds.y + (destination.height - bounds.height)/2 : (camera.scrollHeight - bounds.height)/2,
       )
     }
     if (cameraDrag?.shop === selectedShop && cameraDrag.moved) camera.classList.add('dragging')

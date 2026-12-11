@@ -1,31 +1,52 @@
-export const SCENE_WIDTH = 1380
-export const SCENE_HEIGHT = 666
+export const SCENE_WIDTH = 1500
+export const SCENE_HEIGHT = 740
 
-const garageSpaces = [3.45, 10.25].flatMap(y => [17.3, 19, 20.7].map(x => [x, y]))
+const garageSpaces = [3.55, 11.65].flatMap(y => [17.85, 19.60, 21.35].map(x => [x, y]))
 
 export const SHOPS = {
   hub: {
-    ox: 535, oy: 92, scale: 34.2, w: 15.68, d: 5.78, siteWidth: 23.55,
-    lane: 7.10, road: 12.96, entry: 15.54, exit: 1.18,
+    ox: 602, oy: 95, scale: 34.2, w: 16.30, d: 7.16, siteWidth: 24.55,
+    lane: 8.74, road: 14.86, entry: 16.12, exit: 1.18,
     showroom: [2.7, 3.65], secondCar: [4.76, 3.15], desk: [1.62, 1.61],
-    foyer: [3.72, 4.57], pedestrianDoor: [3.54, 6.07], trial: [3.08, 10.19],
-    parts: [11.23, 1.3], partsDrop: [16.11, 9.6], partsWalk: [16.11, 1.95],
-    intake: [7.55, 10.19], waiting: [[9.75, 10.19], [11.83, 10.19]],
-    bays: [[11.55, 3.89], [13.2, 3.89], [14.85, 3.89]],
-    deliveries: [[6.56, 3.89], [8.21, 3.89], [9.86, 3.89]],
-    garage: { spaces: garageSpaces, covered: [22.25, 3.45], sign: [19, 1.26] },
+    foyer: [3.72, 4.57], pedestrianDoor: [4.42, 7.47], trial: [3.08, 11.65],
+    parts: [11.23, 1.3], partsDrop: [16.68, 11.12], partsWalk: [16.68, 1.95],
+    intake: [7.55, 11.65], waiting: [[9.75, 11.65], [11.83, 11.65]],
+    bays: [[11.55, 4.26], [13.29, 4.26], [15.03, 4.26]],
+    deliveries: [[6.56, 4.26], [8.21, 4.26], [9.86, 4.26]],
+    garage: { spaces: garageSpaces, covered: [23.03, 3.55], left: 16.92, right: 23.88,
+      lowerRight: 22.18, upperRamp: [6.43, 7.20], lowerRamp: [9.68, 10.16], end: 13.36 },
+    zones: {
+      showroom: { at: [2.95,6.23], width: 3.22, height: 6 },
+      delivery: { at: [8.21,6.23], width: 4.78, height: 6 },
+      repair: { at: [13.29,6.23], width: 4.93, height: 6 },
+      parts: { at: [13.10,2.30], width: 3.17, height: 6 },
+      trial: { at: [3.08,13.59], width: 3.15 },
+      intake: { at: [6.87,13.59], width: 3.50 },
+      waiting: { at: [10.93,13.59], width: 4.30 },
+      garage: { at: [19.88,5.62], width: 5.24, height: 5 },
+    },
   },
   retail: {
-    ox: 666, oy: 132, scale: 43, w: 11.02, d: 5.8, siteWidth: 13.54,
-    lane: 7.1, road: 12.7, entry: 11.21, exit: 2.18,
+    ox: 732, oy: 131, scale: 43, w: 11.24, d: 7.16, siteWidth: 13.86,
+    lane: 8.74, road: 14.76, entry: 11.65, exit: 2.18,
     showroom: [3.05, 3.62], secondCar: [7.15, 3.66], desk: [4.63, 1.58],
-    foyer: [4.25, 4.37], pedestrianDoor: [4.08, 6.11], trial: [5.33, 10.08],
+    foyer: [4.25, 4.37], pedestrianDoor: [4.08, 7.47], trial: [5.33, 11.59],
+    zones: {
+      showroom: { at: [6.24,6.23], width: 3.45, height: 6 },
+      trial: { at: [5.33,13.49], width: 3.28 },
+    },
   },
   service: {
-    ox: 634, oy: 115, scale: 44, w: 12.18, d: 5.81, siteWidth: 14.62,
-    lane: 7.10, road: 12.72, entry: 12.34, exit: 2.3,
-    desk: [1.83, 1.65], parts: [8.2, 1.36], partsDrop: [11.82, 9.5], partsWalk: [11.82, 2.01],
-    intake: [4.36, 10.15], waiting: [[6.65, 10.15], [8.9, 10.15]], bays: [[9.86, 3.94]],
+    ox: 744, oy: 112, scale: 44, w: 12.82, d: 7.16, siteWidth: 14.83,
+    lane: 8.74, road: 14.77, entry: 12.86, exit: 2.3,
+    desk: [1.83, 1.65], parts: [8.2, 1.36], partsDrop: [12.52, 11.02], partsWalk: [12.52, 2.01],
+    intake: [4.36, 11.56], waiting: [[6.65, 11.56], [8.9, 11.56]], bays: [[9.86, 4.26]],
+    zones: {
+      repair: { at: [9.86,6.23], width: 3.99, height: 6 },
+      parts: { at: [8.32,2.92], width: 3.11, height: 6 },
+      intake: { at: [4.33,13.51], width: 3.92 },
+      waiting: { at: [8.42,13.51], width: 3.61 },
+    },
   },
 }
 

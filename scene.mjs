@@ -1,16 +1,25 @@
 import { dayOf, jobsInSlots, jobStatus, needsPart } from './game.mjs?v=8'
 import { GROUND_SLOPE, projectAt } from './camera.mjs?v=10'
 import { NEW_ENERGY_MODELS, VEHICLES, vehicleImage } from './vehicles.mjs?v=4'
-import { SCENE_WIDTH, SCENE_HEIGHT, SHOPS, followPath, parkedHeading, shopMotion } from './shop-layout.mjs?v=10'
+import { SCENE_WIDTH, SCENE_HEIGHT, SHOPS, followPath, parkedHeading, shopMotion } from './shop-layout.mjs?v=12'
 import { vehicleRenderer } from './vehicle-renderer.mjs?v=11'
-export { SCENE_WIDTH, SCENE_HEIGHT } from './shop-layout.mjs?v=10'
+export { SCENE_WIDTH, SCENE_HEIGHT } from './shop-layout.mjs?v=12'
 
 const SCENE_COLORS = {
   ground: '#c5d0b5', wall: '#eeeae0',
 }
 const HEIGHT_SCALE = Math.sqrt(2 * (1 - GROUND_SLOPE ** 2))
 const APRON_DEPTH = .72
-const GARAGE_RAMPS = { upper:[5.20,5.92], lower:[8.26,8.91] }
+const FLOOR_MARKS = {
+  showroom: ['展厅', '#dce7db', '#30584b'],
+  delivery: ['提车区', '#e5e5cf', '#4e573b'],
+  repair: ['维修区', '#d6e0d7', '#304d47'],
+  parts: ['零件库', '#dce6d9', '#304f44'],
+  trial: ['试驾位', '#dce5d0', '#395342'],
+  intake: ['维修登记', '#dce5d0', '#395342'],
+  waiting: ['等候区', '#dce5d0', '#395342'],
+  garage: ['待售车库', '#506968', '#f7f8e9'],
+}
 
 const LABELS = {
   open: '开门营业', testOut: '顾客出发试开', testReturn: '顾客试开后回店', intake: '车辆到店登记维修',
@@ -201,10 +210,11 @@ function fallbackCar(ctx, l, p, id, floor, yaw) {
 function floorHeight(l, [x,y]) {
   const ramp = (from,to) => Math.max(0,Math.min(1,(y-from)/(to-from)))
   if (x >= 1 && x <= l.w && y > 1) return 6 * ramp(l.d+APRON_DEPTH/2,l.d-APRON_DEPTH/2)
-  if (l.garage && x > 16.38 && x < 23.1) {
-    const [upperStart,upperEnd] = GARAGE_RAMPS.upper
+  const g = l.garage
+  if (g && x >= g.left && x <= g.right) {
+    const [upperStart,upperEnd] = g.upperRamp
     if (y < upperEnd) return 5 * ramp(upperEnd,upperStart)
-    if (x < 21.65 && y < 12) return 5 * ramp(...GARAGE_RAMPS.lower)
+    if (x <= g.lowerRight && y <= g.end) return 5 * ramp(...g.lowerRamp)
   }
   return 0
 }
@@ -358,25 +368,46 @@ function renderDriveway(ctx,l) {
 }
 
 function paintGarage(ctx,l) {
-  const { spaces, covered } = l.garage
-  const x = 16.38
-  const { upper:[upperStart,upperEnd], lower:[lowerStart,lowerEnd] } = GARAGE_RAMPS
-  pavedSurface(ctx,l,x,1.72,6.72,upperStart-1.72,'#9ba7a6',5)
-  pavedSurface(ctx,l,x,upperStart,6.72,upperEnd-upperStart,'#99a5a3',5,0)
-  pavedSurface(ctx,l,x,lowerStart,5.27,lowerEnd-lowerStart,'#929fa0',0,5)
-  pavedSurface(ctx,l,x,lowerEnd,5.27,11.97-lowerEnd,'#929fa0',5)
-  box(ctx,l,x,1.68,6.72,.16,47,'#c6cfcb',5)
-  for (const u of [16.62,18.32,20.02]) {
+  const { spaces, covered, left:x, right, lowerRight, end, upperRamp, lowerRamp } = l.garage
+  const [upperStart,upperEnd] = upperRamp
+  const [lowerStart,lowerEnd] = lowerRamp
+  pavedSurface(ctx,l,x,1.72,right-x,upperStart-1.72,'#9ba7a6',5)
+  pavedSurface(ctx,l,x,upperStart,right-x,upperEnd-upperStart,'#99a5a3',5,0)
+  pavedSurface(ctx,l,x,lowerStart,lowerRight-x,lowerEnd-lowerStart,'#929fa0',0,5)
+  pavedSurface(ctx,l,x,lowerEnd,lowerRight-x,end-lowerEnd,'#929fa0',5)
+  box(ctx,l,x,1.68,right-x,.16,47,'#c6cfcb',5)
+  for (const [center] of spaces.slice(0,3)) {
+    const u = center-.68
     box(ctx,l,u-.05,1.86,1.46,.08,26,'#7d8d8c',13)
     box(ctx,l,u,1.94,1.36,.07,22,'#a5b2b1',14)
     for (let z=17; z<=33; z+=4) line(ctx,project(l,u,2.02,z),project(l,u+1.36,2.02,z),'#d9e0da',1)
   }
-  box(ctx,l,16.65,1.56,3.2,.25,14,'#65857e',51)
+  box(ctx,l,x,1.62,right-x,.27,5,'#65857e',52)
   for (const [px,y] of spaces) paintedSpace(ctx,l,[px,y],'#899a9c','#dee7d7',y<l.lane,6)
   paintedSpace(ctx,l,covered,'#718789','#ebecd7',true,6)
   box(ctx,l,covered[0]+.74,covered[1]-1.72,.13,3.12,31,'#a6b8b4',6)
   box(ctx,l,covered[0]-.69,covered[1]-1.76,1.53,.26,12,'#587e78',49)
-  line(ctx,project(l,16.58,11.96,1),project(l,21.52,11.96,1),'#66867a',2.5)
+  line(ctx,project(l,x+.2,end,5),project(l,lowerRight-.14,end,5),'#66867a',2.5)
+}
+
+function floorText(ctx,l,at,height,text,width,color,size = 68) {
+  const [x,y] = project(l,...at,height)
+  const scale = l.scale/64
+  ctx.save()
+  ctx.transform(scale,scale*GROUND_SLOPE,-scale,scale*GROUND_SLOPE,x,y)
+  ctx.font = 'bold ' + size + 'px "Microsoft YaHei", "PingFang SC", "Noto Sans SC", sans-serif'
+  ctx.textAlign = 'center'
+  ctx.textBaseline = 'middle'
+  ctx.fillStyle = color
+  ctx.fillText(text,0,2,width*64)
+  ctx.restore()
+}
+
+function paintZone(ctx,l,id,{ at:[x,y], width, height = 0 }) {
+  const [label, surface, lettering] = FLOOR_MARKS[id]
+  tile(ctx,l,x-width/2,y-.44,width,.88,surface,height+.2)
+  line(ctx,project(l,x-width/2,y+.44,height+.2),project(l,x+width/2,y+.44,height+.2),lettering,1)
+  floorText(ctx,l,[x,y],height+.3,label,width-.34,lettering)
 }
 
 function renderGround(ctx, model, vacant) {
@@ -389,19 +420,23 @@ function renderGround(ctx, model, vacant) {
   pavedSurface(ctx,l,-.81,-.32,l.siteWidth+1.7,siteDepth+.25,SCENE_COLORS.ground)
   renderDriveway(ctx,l)
   for (const p of [[.10,.7],[.08,2.45],[.08,4.5],[.08,9.35],[l.siteWidth-.34,1.23],[l.siteWidth+.23,l.garage?9.75:6.0],
-    [3.2,l.road-1.43],[l.siteWidth-3.5,l.road-1.36]]) tree(ctx,l,...p)
+    [l.siteWidth-(l.garage?1.10:3.5),l.road-1.36]]) tree(ctx,l,...p)
   tile(ctx,l,.78,.77,l.w-.42,l.d-.36,'#829b8b43')
   box(ctx,l,1,1,l.w-1,front-1,6,'#f6f0df')
   pavedSurface(ctx,l,1,front,l.w-1,APRON_DEPTH,'#c4cec5',6,0)
-  const showroomEdge = l.showroom ? (model.id==='retail' ? l.w : 10.81) : 5.35
-  pavedSurface(ctx,l,1.02,1.01,showroomEdge-1.02,front-1.01,'#eaeae4',6)
-  for (let x=1.5; x<showroomEdge; x+=.5) line(ctx,project(l,x,1.02,7),project(l,x,front,7),'#d6dace')
-  for (let y=1.5; y<front; y+=.5) line(ctx,project(l,1.01,y,7),project(l,showroomEdge,y,7),'#d6dace')
+  const tiledEdge = l.showroom ? (l.parts ? 5.38 : l.w) : 5.35
+  pavedSurface(ctx,l,1.02,1.01,tiledEdge-1.02,front-1.01,'#eaeae4',6)
+  for (let x=1.5; x<tiledEdge; x+=.5) line(ctx,project(l,x,1.02,7),project(l,x,front,7),'#d6dace')
+  for (let y=1.5; y<front; y+=.5) line(ctx,project(l,1.01,y,7),project(l,tiledEdge,y,7),'#d6dace')
   if (l.foyer) {
     tile(ctx,l,l.foyer[0]-.29,l.foyer[1]-.22,.58,l.d-l.foyer[1]+.22,'#dce7d8',8)
     line(ctx,project(l,l.foyer[0]-.34,l.d,9),project(l,l.foyer[0]+.34,l.d,9),'#7f9b8d',2)
   }
-  if (l.parts) pavedSurface(ctx,l,showroomEdge,1.02,l.w-showroomEdge,front-1.02,'#bcc7c2',6)
+  if (l.parts) {
+    const repairEdge = l.deliveries ? 10.72 : tiledEdge
+    if (l.deliveries) pavedSurface(ctx,l,tiledEdge,1.02,repairEdge-tiledEdge,front-1.02,'#dce0cf',6)
+    pavedSurface(ctx,l,repairEdge,1.02,l.w-repairEdge,front-1.02,'#aebdb8',6)
+  }
   tile(ctx,l,1.17,1.16,l.w-1.17,.49,'#51675d24',7)
   tile(ctx,l,1.17,1.65,.37,l.d-1.67,'#50645c1f',7)
   if (l.partsWalk) {
@@ -429,6 +464,9 @@ function renderGround(ctx, model, vacant) {
     }
     return
   }
+  for (const [id, zone] of Object.entries(l.zones)) {
+    if (id !== 'garage') paintZone(ctx,l,id,zone)
+  }
   const [dx,dy] = l.desk
   box(ctx,l,dx,dy,1.65,.49,28,'#86a99d',7)
   box(ctx,l,dx+.32,dy+.05,.40,.19,6,'#527376',35)
@@ -436,8 +474,8 @@ function renderGround(ctx, model, vacant) {
   if (l.showroom) {
     for (const [x,y] of [l.showroom, l.secondCar]) tile(ctx,l,x-.76,y-1.28,1.52,2.61,'#dbe2d6',7)
     if (model.id === 'retail') {
-      box(ctx,l,7.52,5.8,1.37,.49,19,'#9fb3a2',7)
-      box(ctx,l,8,6.51,.52,.38,12,'#c5ad8c',7)
+      box(ctx,l,9.03,4.90,1.37,.49,19,'#9fb3a2',7)
+      box(ctx,l,9.42,5.67,.52,.38,12,'#c5ad8c',7)
     }
   }
   if (model.id==='service') {
@@ -446,14 +484,29 @@ function renderGround(ctx, model, vacant) {
     for (let i=0;i<3;i+=1) box(ctx,l,2.2+i*.49,4.04,.33,.33,17,'#a5bab0',7)
   }
   if (l.parts) paintRack(ctx,l,l.parts,stock)
-  if (l.garage) paintGarage(ctx,l)
-  for (const { position } of deliveries) paintedSpace(ctx,l,position,'#b2c4ae','#fcf2ce',true,7)
-  for (const { position } of bays) paintBay(ctx,l,position)
+  if (l.garage) {
+    paintGarage(ctx,l)
+    paintZone(ctx,l,'garage',l.zones.garage)
+  }
+  for (const [i,{ position }] of deliveries.entries()) {
+    paintedSpace(ctx,l,position,'#b2c4ae','#fcf2ce',true,7)
+    floorText(ctx,l,[position[0],position[1]+1],7.3,String(i+1),.55,'#3e5850',46)
+  }
+  for (const [i,{ position }] of bays.entries()) {
+    paintBay(ctx,l,position)
+    floorText(ctx,l,[position[0],position[1]+1.17],7.3,String(i+1),.55,'#3e5850',46)
+  }
 }
 
 function target(layout, key, position, label, name, status = '', z = 21, location) {
   const [x,y] = project(layout,...position,z)
   return { key, label, name, status, location, x: x/SCENE_WIDTH*100, y:y/SCENE_HEIGHT*100 }
+}
+
+function zoneTarget(layout,id,key,name,location) {
+  const { at, width, height = 0 } = layout.zones[id]
+  return { ...target(layout,key,at,'',name,'',height,location),
+    zone: id, zoneWidth: width*layout.scale*Math.hypot(1,GROUND_SLOPE)/SCENE_WIDTH*100 }
 }
 
 export function describeScene(state, id) {
@@ -473,8 +526,10 @@ export function describeScene(state, id) {
     const featured = otherModels[(day-1) % otherModels.length]
     const main = id === 'retail' ? otherModels[day % otherModels.length] : day % 2 ? 'sylphy' : 'teana'
     display.push({ vehicle:main, position:layout.showroom }, { vehicle:featured, position:layout.secondCar })
-    targets.push(target(layout,'sales',layout.showroom,'展厅 · 看车试驾','打开看车区和试驾安排','',21,'showroom'))
-    targets.push(target(layout,'sales',layout.trial,'试驾车位','查看试驾安排','',15,'trial'))
+    targets.push(zoneTarget(layout,'showroom','sales','打开看车区和试驾安排','showroom'))
+    targets.push(zoneTarget(layout,'trial','sales','查看试驾安排','trial'))
+    targets.push(target(layout,'sales',layout.showroom,'','点展车 '+VEHICLES[main].name+' 查看接待安排'))
+    targets.push(target(layout,'sales',layout.trial,'','点试驾车位查看试驾安排'))
     targets.push({ ...target(layout,'model:'+featured,layout.secondCar,VEHICLES[featured].name,'查看展车 '+VEHICLES[featured].name,'',26), secondary: true })
     const lead = jobs.find(({ stage }) => ['test','contract'].includes(stage))
     if (lead && (lead.stage !== 'test' || lead.until === null)) {
@@ -484,19 +539,22 @@ export function describeScene(state, id) {
     }
   }
   if (layout.parts) {
-    targets.push(target(layout,'parts',[layout.parts[0]+.72,layout.parts[1]+.24],'零件库','查看库里的零件和运送进度','',26))
+    targets.push(zoneTarget(layout,'parts','parts','查看库里的零件和运送进度'))
+    targets.push(target(layout,'parts',[layout.parts[0]+.72,layout.parts[1]+.24],'','点货架查看零件库','',26))
     people.push({ point:[layout.parts[0]+.48,layout.partsWalk[1]], role:'courier' })
   }
+  if (layout.bays) targets.push(zoneTarget(layout,'repair','repair','打开维修区'))
   const bays = jobsInSlots(state,id,'repair').map((job,i) => {
     const position = layout.bays[i]
-    targets.push({ ...target(layout,job?'job:'+job.id:'bay:'+i,position,job?'维修中':'维修台 '+(i+1),
+    targets.push({ ...target(layout,job?'job:'+job.id:'bay:'+i,position,job?'维修中':'',
       job?job.customer+' · '+VEHICLES[job.vehicle].name+'维修中':'打开 '+(i+1)+' 号维修台',job?'live':'',job?35:10), repair: true })
     return { job, position }
   })
+  if (layout.deliveries) targets.push(zoneTarget(layout,'delivery','delivery','打开提车区','delivery'))
   const deliveries = jobsInSlots(state,id,'delivery').map((job,i) => {
     const position = layout.deliveries[i]
-    targets.push(target(layout,job?'job:'+job.id:'delivery',position,job?'提车前检查':'提车位 '+(i+1),
-      job?job.customer+' · '+VEHICLES[job.vehicle].name+'提车前检查':'打开提车区 '+(i+1),job?'live':'',21,'delivery'))
+    targets.push(target(layout,job?'job:'+job.id:'delivery',position,job?'提车前检查':'',
+      job?job.customer+' · '+VEHICLES[job.vehicle].name+'提车前检查':'打开 '+(i+1)+' 号提车位',job?'live':'',21))
     return { job, position }
   })
   const waiting = jobs.filter((job) => job.stage === 'repair' && job.until === null && job.waitingSlot !== undefined).map((job) => {
@@ -508,11 +566,14 @@ export function describeScene(state, id) {
   })
   const intake = jobs.find((job) => job.stage==='intake' && job.until!==null)
   if (intake) targets.push(target(layout,'job:'+intake.id,layout.intake,'登记维修',intake.customer+' · 登记维修','live',21,'intake'))
-  else if (layout.intake) targets.push(target(layout,'intake',layout.intake,'维修登记','维修登记和等待修理的车辆','',10,'intake'))
+  if (layout.intake) {
+    targets.push(zoneTarget(layout,'intake','intake','打开维修登记','intake'))
+    targets.push(zoneTarget(layout,'waiting','waiting','查看等候区的车辆'))
+  }
   const parked = []
   if (layout.garage) {
     const total = Object.values(state.vehicles).reduce((sum, count) => sum+count, 0)
-    targets.push(target(layout,'garage',layout.garage.sign,'待售车库 · '+total+' 台','打开待售车库和进车价格','',54))
+    targets.push(zoneTarget(layout,'garage','garage','打开待售车库和进车价格，共 '+total+' 台'))
     for (const [slot, vehicle] of state.garage.entries()) {
       if (!vehicle) continue
       const position = layout.garage.spaces[slot]
