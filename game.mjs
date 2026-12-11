@@ -1,17 +1,14 @@
+import { MODELS, NEW_ENERGY_MODELS, VEHICLES } from './vehicles.mjs?v=4'
+
 export const DAY_TICKS = 16
 export const MINUTES_PER_TICK = 30
 export const TICK_MS = 60 * 60 * 1000 / DAY_TICKS
 export const MAX_IDLE_MS = 8 * 60 * 60 * 1000
 
-export const VEHICLES = {
-  fuel: { name: '轩逸家族', cost: 68_000, price: 86_000 },
-  electric: { name: 'N7', cost: 89_000, price: 111_000 },
-}
-
 export const PARTS = {
-  maintenance: { name: '常规保养套件', cost: 180, price: 480 },
-  electric: { name: '新能源检查耗材', cost: 120, price: 340 },
-  repair: { name: '机修备件', cost: 420, price: 1_050 },
+  maintenance: { name: '常用保养套件', cost: 180, price: 480 },
+  electric: { name: '新能源车检查用品', cost: 120, price: 340 },
+  repair: { name: '修车零件', cost: 420, price: 1_050 },
 }
 
 export const SITES = {
@@ -20,9 +17,9 @@ export const SITES = {
 }
 
 export const TEAMS = {
-  balanced: { name: '基础班组', delivery: 1, repair: 1, setup: 0, fixed: 0 },
-  service: { name: '售后增班', delivery: 1, repair: 2, setup: 15_000, fixed: 350 },
-  delivery: { name: '交付增班', delivery: 2, repair: 1, setup: 15_000, fixed: 350 },
+  balanced: { name: '基础配置', delivery: 1, repair: 1, setup: 0, fixed: 0 },
+  service: { name: '多一个维修台', delivery: 1, repair: 2, setup: 15_000, fixed: 350 },
+  delivery: { name: '多一个提车位', delivery: 2, repair: 1, setup: 15_000, fixed: 350 },
 }
 
 export const BRANCHES = {
@@ -31,29 +28,46 @@ export const BRANCHES = {
     type: '零售中心',
     setup: 75_000,
     fixed: 760,
-    detail: '接待、试驾和接单，订单交给首店备车及交付。',
+    detail: '顾客在这里看车、试驾和下单，首店负责备车，顾客去首店提车。',
   },
   service: {
     name: '滨河社区服务中心',
     type: '服务中心',
     setup: 92_000,
     fixed: 960,
-    detail: '新增一个维修工位，可承接保养预约并与首店调件。',
+    detail: '这里可以保养和修车，也能从首店调来缺少的零件。',
   },
 }
 
 const INITIAL_PARTS = { maintenance: 6, electric: 4, repair: 3 }
 const CREDIT_BUFFER = 3
 const STAGES = {
-  lead: { resource: 'sales', ticks: 1, waiting: '待联系' },
+  lead: { resource: 'sales', ticks: 1, waiting: '等顾问联系' },
   test: { resource: 'sales', ticks: 1, waiting: '待试驾' },
   contract: { resource: 'sales', ticks: 1, waiting: '待确认订单' },
-  handoff: { resource: 'sales', ticks: 1, waiting: '待首店接收' },
-  delivery: { resource: 'delivery', ticks: 2, waiting: '待交付检查' },
-  intake: { resource: 'intake', ticks: 1, waiting: '待接车' },
-  repair: { resource: 'repair', ticks: 2, waiting: '待派工' },
+  handoff: { resource: 'sales', ticks: 1, waiting: '等首店接单' },
+  delivery: { resource: 'delivery', ticks: 2, waiting: '等提车前检查' },
+  intake: { resource: 'intake', ticks: 1, waiting: '等维修登记' },
+  repair: { resource: 'repair', ticks: 2, waiting: '等维修台' },
 }
 const CUSTOMERS = ['林女士', '周先生', '陈女士', '许先生', '李女士', '邓先生', '贺女士', '何先生']
+const SALES_ROTATION = ['n7', 'sylphy', 'n6', 'teana', 'nx7', 'nx8']
+const LEGACY_MODELS = { fuel: 'sylphy', electric: 'n7' }
+const initialStock = () => Object.fromEntries(MODELS.map((id) => [id, 0]))
+
+export function restoreGame(state) {
+  if (state.version !== 1) return state
+  const stock = initialStock()
+  for (const [id, amount] of Object.entries(state.vehicles)) stock[LEGACY_MODELS[id] ?? id] = amount
+  state.vehicles = stock
+  for (const item of [...state.jobs, ...state.shipments, ...state.events.map(({ visual }) => visual).filter(Boolean)]) {
+    const model = LEGACY_MODELS[item.vehicle]
+    if (model) item.vehicle = model
+  }
+  state.version = 2
+  state.revision += 1
+  return state
+}
 
 export const dayOf = (tick) => Math.floor(tick / DAY_TICKS) + 1
 export const timeOf = (tick, minute = 0) => {
@@ -68,7 +82,7 @@ function statistics() {
 
 export function createGame(now = Date.now()) {
   return {
-    version: 1,
+    version: 2,
     opened: false,
     paused: false,
     tick: 0,
@@ -76,7 +90,7 @@ export function createGame(now = Date.now()) {
     carry: 0,
     cash: 310_000,
     stores: {},
-    vehicles: { fuel: 0, electric: 0 },
+    vehicles: initialStock(),
     jobs: [],
     shipments: [],
     events: [],
@@ -91,7 +105,7 @@ export function createGame(now = Date.now()) {
 
 export function openingCost(site, team) {
   const parts = Object.entries(INITIAL_PARTS).reduce((sum, [key, count]) => sum + PARTS[key].cost * count, 0)
-  return SITES[site].setup + TEAMS[team].setup + VEHICLES.fuel.cost + VEHICLES.electric.cost + parts
+  return SITES[site].setup + TEAMS[team].setup + VEHICLES.sylphy.cost + VEHICLES.n7.cost + parts
 }
 
 export function fixedCost(state) {
@@ -124,11 +138,11 @@ function startBusiness(state, site, team) {
   state.site = site
   state.stores.hub = newStore('hub', place.name + '全功能店', place.fixed + staff.fixed,
     { sales: 1, delivery: staff.delivery, intake: 1, repair: staff.repair }, { ...INITIAL_PARTS })
-  state.vehicles = { fuel: 1, electric: 1 }
+  state.vehicles = { ...initialStock(), sylphy: 1, n7: 1 }
   const first = addJob(state, 'hub', 'delivery', 1, {
-    customer: '林女士', vehicle: 'fuel', promise: 3, title: '首台新车交付',
+    customer: '林女士', vehicle: 'sylphy', promise: 3, title: '第一次给客户交车',
   })
-  log(state, 'hub', '首店挂牌营业', '展厅、交付区和维修车间已开放，基础业务由员工按排程处理。', 'milestone',
+  log(state, 'hub', '第一家店开业了', '顾客可以来看车、提车、保养和修车。已有预约的事会由店员按时处理。', 'milestone',
     showJob(first, 'open'))
   seedDay(state)
   dispatch(state)
@@ -147,9 +161,12 @@ function addJob(state, shop, stage, delay, data = {}) {
 
 function addService(state, shop, delay, part, options = {}) {
   const promise = state.tick + delay + (part === 'repair' ? 6 : 5)
+  const day = dayOf(state.tick)
+  const vehicle = part === 'electric' ? NEW_ENERGY_MODELS[(day - 1) % NEW_ENERGY_MODELS.length] :
+    day % 2 === 0 ? 'teana' : 'sylphy'
   return addJob(state, shop, 'intake', delay, {
-    part, promise, vehicle: part === 'electric' ? 'electric' : 'fuel',
-    title: part === 'repair' ? '预约机修' : '到期保养',
+    part, promise, vehicle,
+    title: part === 'repair' ? '预约修车' : '定期保养',
     ...options,
   })
 }
@@ -159,26 +176,27 @@ function seedShop(state, id, day, initial = false) {
   const backlog = state.jobs.filter((job) => job.shop === id && job.completed === null).length
   if (!initial && backlog >= 12) return
   if (shop.capacity.sales) {
+    const models = id === 'retail' ? NEW_ENERGY_MODELS : SALES_ROTATION
     addJob(state, id, 'lead', 1, {
-      vehicle: id === 'retail' || day % 2 === 0 ? 'electric' : 'fuel',
+      vehicle: models[(day - 1) % models.length],
       converts: id === 'retail' || day % 4 !== 3,
     })
     if (id === 'hub' && state.site === 'avenue' && day % 3 === 0) {
-      addJob(state, id, 'lead', 6, { vehicle: 'fuel', converts: true })
+      addJob(state, id, 'lead', 6, { vehicle: day % 2 ? 'sylphy' : 'teana', converts: true })
     }
   }
   if (!shop.capacity.repair) return
   if (initial && id === 'service') {
-    addService(state, id, 0, 'repair', { title: '首单机修 · 待备件', customer: '唐女士', needsTransfer: true })
+    addService(state, id, 0, 'repair', { title: '第一辆待修的车', customer: '唐女士', needsTransfer: true })
     addService(state, id, 2, 'maintenance')
     return
   }
   if (id === 'hub' && state.stores.service && day % 2 === 0) {
-    const job = addService(state, 'service', 2, 'maintenance', { title: '首店分流保养' })
-    log(state, 'service', job.customer + '确认跨店保养', '服务中心已预留预约。首店顾问已告知到店地点和时段。', 'cross')
+    const job = addService(state, 'service', 2, 'maintenance', { title: '由首店转来的保养' })
+    log(state, 'service', job.customer + '改去服务中心保养', '首店店员已告诉车主去哪里、几点到。', 'cross')
   } else {
     addService(state, id, 2, 'maintenance', day === 1 && id === 'hub' ?
-      { title: '轩逸二保', benefit: '本单免检查工时及机油、机滤材料费', customer: '周先生' } : {})
+      { title: '第二次保养', benefit: '本次免检查费，机油和机油滤芯免费', customer: '周先生' } : {})
   }
   addService(state, id, state.stores.service ? 4 : 5, 'electric')
   if (id === 'hub' && state.site === 'garden' && !state.stores.service) addService(state, id, 5, 'maintenance')
@@ -208,13 +226,13 @@ function completeTask(state, job) {
       count(state, 'leads')
       job.stage = 'test'
       job.ready = Math.max(state.tick + 1, job.testAt ?? 0)
-      log(state, job.shop, job.customer + '到店看车', vehicle.name + '｜销售顾问接待并核对试驾时段。', 'sales',
+      log(state, job.shop, job.customer + '到店看车', vehicle.name + ' · 店员确认了可以试开车辆的时间。', 'sales',
         showJob(job, 'customerIn'))
       break
     case 'test':
       count(state, 'tests')
       log(state, job.shop, job.customer + '完成试驾', vehicle.name +
-        (job.converts ? '｜客户已返回展厅洽谈。' : '｜客户预约后续跟进。'), 'sales', showJob(job, 'testReturn'))
+        (job.converts ? ' · 顾客回到展厅谈买车。' : ' · 店员会之后再联系顾客。'), 'sales', showJob(job, 'testReturn'))
       if (job.converts) {
         job.stage = 'contract'
       } else {
@@ -224,14 +242,14 @@ function completeTask(state, job) {
     case 'contract':
       count(state, 'orders')
       job.stage = job.shop === 'retail' ? 'handoff' : 'delivery'
-      log(state, job.shop, job.customer + '确认订单', vehicle.name + '｜顾问已核对配置、付款条件和待交付事项。', 'sales')
+      log(state, job.shop, job.customer + '订了车', vehicle.name + ' · 店员确认了车型配置和付款方式。', 'sales')
       break
     case 'handoff':
       job.shop = 'hub'
       job.stage = 'delivery'
       shop.handoffs += 1
       count(state, 'handoffs')
-      log(state, 'retail', '首店接收新能源订单', job.customer + '的' + vehicle.name + '已进入首店交付排程。', 'cross',
+      log(state, 'retail', '首店接收新能源订单', '首店会准备好' + job.customer + '的' + vehicle.name + '，顾客去首店提车。', 'cross',
         showJob(job, 'handoff', { from: 'retail', to: 'hub' }))
       break
     case 'delivery':
@@ -241,7 +259,7 @@ function completeTask(state, job) {
       count(state, 'contribution', vehicle.price - vehicle.cost)
       state.cash += vehicle.price
       finishJob(state, job)
-      log(state, job.shop, job.customer + '提走' + vehicle.name, '款项到账，备车检查、车辆资料和交车讲解已完成。', 'sales',
+      log(state, job.shop, job.customer + '提走' + vehicle.name, '已收款、检查车辆，并把资料和用车说明交给顾客。', 'sales',
         showJob(job, 'deliveryDone'))
       break
     case 'intake':
@@ -257,8 +275,8 @@ function completeTask(state, job) {
       count(state, 'contribution', amount - part.cost)
       state.cash += amount
       finishJob(state, job)
-      log(state, job.shop, job.customer + '取车 · ' + job.title.replace(' · 待备件', ''),
-        (job.benefit ?? part.name + '已经安装') + '，完工检查及结算已确认。', 'service',
+      log(state, job.shop, job.customer + '取车 · ' + jobTitle(job),
+        (job.benefit ?? '已用到' + part.name) + '。车辆已检查，费用已结清。', 'service',
         showJob(job, 'repairDone'))
       break
     }
@@ -274,18 +292,18 @@ function receive(state) {
     if (shipment.eta > state.tick) return true
     if (shipment.vehicle) {
       state.vehicles[shipment.vehicle] += 1
-      log(state, 'hub', VEHICLES[shipment.vehicle].name + '到店', '整车已验收入库，可用于备车和交付。', 'inventory',
+      log(state, 'hub', VEHICLES[shipment.vehicle].name + '到店', '新车已检查，可以留给等着提车的顾客。', 'inventory',
         { kind: 'stockArrive', vehicle: shipment.vehicle })
     } else if (shipment.jobId) {
       const job = state.jobs.find(({ id }) => id === shipment.jobId)
       job.reserved = true
       job.eta = null
       if (shipment.source) count(state, 'transfers')
-      log(state, job.shop, PARTS[job.part].name + '验收入库', '该件已分配给' + job.customer + '的工单。', 'cross',
+      log(state, job.shop, PARTS[job.part].name + '已送到', '这件零件留给' + job.customer + '的车。', 'cross',
         showJob(job, 'partsArrive', { from: shipment.source, to: job.shop }))
     } else {
       state.stores[shipment.shop].parts[shipment.part] += shipment.amount
-      log(state, shipment.shop, PARTS[shipment.part].name + '补货到店', shipment.amount + ' 件已验收入库。', 'inventory',
+      log(state, shipment.shop, PARTS[shipment.part].name + '已送到', shipment.amount + ' 件已检查，可以使用。', 'inventory',
         { kind: 'partsArrive' })
     }
     return false
@@ -303,18 +321,18 @@ function coverCosts(state, amount) {
 
 function supplyVehicle(state, vehicle) {
   const cost = VEHICLES[vehicle].cost
-  if (state.shipments.some((shipment) => shipment.vehicle === vehicle)) return '这款车已有一台在途'
-  if (!canSpend(state, cost)) return '保留营业资金后，当前余额不足以进车'
+  if (state.shipments.some((shipment) => shipment.vehicle === vehicle)) return '已经有一台这款车在送来'
+  if (!canSpend(state, cost)) return '留够开店的钱后，余额还不够买这台车'
   state.cash -= cost
   shipping(state, { shop: 'hub', vehicle, eta: state.tick + 6 })
-  log(state, 'hub', '订购一台' + VEHICLES[vehicle].name, '预计' + moment(state.tick + 6) + '验收入库。', 'inventory')
+  log(state, 'hub', '进了一台' + VEHICLES[vehicle].name, '预计 ' + moment(state.tick + 6) + ' 送到店。', 'inventory')
   return ''
 }
 
 function supplyPart(state, shop, part, amount = 3) {
   const cost = PARTS[part].cost * amount
-  if (state.shipments.some((s) => s.shop === shop && s.part === part && !s.jobId)) return '该配件已有一批在途'
-  if (!canSpend(state, cost)) return '保留营业资金后，当前余额不足以补货'
+  if (state.shipments.some((s) => s.shop === shop && s.part === part && !s.jobId)) return '这款零件已有一批在送来'
+  if (!canSpend(state, cost)) return '留够开店的钱后，余额还不够买这批零件'
   state.cash -= cost
   shipping(state, { shop, part, amount, eta: state.tick + 5 })
   return ''
@@ -323,21 +341,25 @@ function supplyPart(state, shop, part, amount = 3) {
 export function partOptions(state, job) {
   const source = Object.values(state.stores).find((shop) => shop.id !== job.shop && shop.parts[job.part] > 0)
   if (source) return [
-    { id: 'normal', label: '普通调拨', source: source.id, cost: 0, ticks: 5 },
-    { id: 'express', label: '加急调拨', source: source.id, cost: 80, ticks: 2 },
-    { id: 'supplier', label: '仓库订货', cost: PARTS[job.part].cost, ticks: 8 },
+    { id: 'normal', label: '从别店取零件', source: source.id, cost: 0, ticks: 5 },
+    { id: 'express', label: '加急送零件', source: source.id, cost: 80, ticks: 2 },
+    { id: 'supplier', label: '向仓库订零件', cost: PARTS[job.part].cost, ticks: 8 },
   ]
-  return [{ id: 'supplier', label: '仓库订货', cost: PARTS[job.part].cost, ticks: 8 }]
+  return [{ id: 'supplier', label: '向仓库订零件', cost: PARTS[job.part].cost, ticks: 8 }]
+}
+
+export function needsPart(state, job) {
+  return job.stage === 'repair' && job.completed === null && job.until === null &&
+    !job.reserved && job.eta === null && state.stores[job.shop].parts[job.part] <= 0
 }
 
 export function waitingForParts(state) {
-  return state.jobs.filter((job) => job.stage === 'repair' && job.completed === null && job.until === null
-    && !job.reserved && job.eta === null && state.stores[job.shop].parts[job.part] <= 0)
+  return state.jobs.filter((job) => needsPart(state, job))
 }
 
 function requestPart(state, job, mode) {
   const choice = partOptions(state, job).find(({ id }) => id === mode)
-  if (!choice || !canSpend(state, choice.cost)) return '当前配件或预算有变，请查看新的选项'
+  if (!choice || !canSpend(state, choice.cost)) return '零件或余额有变化，请重新选一个送货方式'
   if (choice.source) {
     state.stores[choice.source].parts[job.part] -= 1
     coverCosts(state, choice.cost)
@@ -353,7 +375,7 @@ function requestPart(state, job, mode) {
   }
   shipping(state, { shop: job.shop, source: choice.source, jobId: job.id, part: job.part, eta: job.eta })
   log(state, job.shop, choice.label + ' · ' + PARTS[job.part].name,
-    '预计' + moment(job.eta) + '到店。' + (job.rebooked ? '顾问已与客户确认新的取车时段。' : '顾问已告知备件进度。'), 'cross',
+    '预计 ' + moment(job.eta) + ' 到店。' + (job.rebooked ? '店员已和车主约好新的取车时间。' : '店员已把送货时间告诉车主。'), 'cross',
     showJob(job, 'partsSent', { from: choice.source, to: job.shop }))
   return ''
 }
@@ -418,13 +440,13 @@ function scheduleJob(state, job, at) {
     job.promise = at + STAGES.delivery.ticks
     job.rebooked = true
   }
-  log(state, job.shop, job.customer + (delivery ? '已约交付' : '已约试驾'),
-    '顾问已确认从' + moment(at) + '开始安排。', 'sales')
+  log(state, job.shop, job.customer + (delivery ? '已约提车检查' : '已约试驾'),
+    '店员已确认从 ' + moment(at) + ' 开始。', 'sales')
   return ''
 }
 
-const SHOW_START = { test: ['试驾驶出', 'testOut'], delivery: ['进入交付区', 'deliveryStart'],
-  intake: ['驶入接车区', 'intake'], repair: ['进入维修工位', 'repairStart'] }
+const SHOW_START = { test: ['出发试驾', 'testOut'], delivery: ['的新车开到提车区', 'deliveryStart'],
+  intake: ['到店登记维修', 'intake'], repair: ['的车开上维修台', 'repairStart'] }
 
 function workDuration(job) {
   return job.stage === 'repair' && job.part === 'repair' ? 3 : STAGES[job.stage].ticks
@@ -499,8 +521,8 @@ export function advance(state, ticks) {
       if (job.until !== null && job.until <= state.tick) completeTask(state, job)
       if (job.completed === state.tick - 4 && (job.stage === 'delivery' || job.stage === 'repair')) {
         const delivery = job.stage === 'delivery'
-        log(state, job.shop, job.customer + (delivery ? '完成交车回访' : '完成维修回访'),
-          delivery ? '顾问已确认用车情况并告知首保查询入口。' : '服务顾问已确认用车情况并登记反馈。', 'followup')
+        log(state, job.shop, '店员联系了' + job.customer,
+          delivery ? '问了新车用得怎样，也告诉顾客去哪查第一次保养。' : '问了车修好后用得怎样，并记下车主的反馈。', 'followup')
       }
     }
     if (state.tick % DAY_TICKS === 0) closeDay(state)
@@ -528,12 +550,12 @@ export function expansion(state, branch) {
   const offer = BRANCHES[branch]
   const collaboration = state.totals.handoffs + state.totals.transfers
   const reasons = []
-  if (!state.opened) reasons.push('首店挂牌营业')
-  if (state.tick < DAY_TICKS * 3) reasons.push('结算满 3 个营业日')
-  if (state.totals.deliveries < 1) reasons.push('完成首台交付')
-  if (state.totals.repairs < 1) reasons.push('完成首张维修单')
-  if ((state.stores.retail || state.stores.service) && !collaboration) reasons.push('完成一次跨店接收或备件调拨')
-  if (!canSpend(state, offer.setup, offer.fixed)) reasons.push('备足建设资金与三日运营金')
+  if (!state.opened) reasons.push('先开第一家店')
+  if (state.tick < DAY_TICKS * 3) reasons.push('经营满 3 个营业日')
+  if (state.totals.deliveries < 1) reasons.push('等第一位顾客提车')
+  if (state.totals.repairs < 1) reasons.push('等第一辆车保养或修好')
+  if ((state.stores.retail || state.stores.service) && !collaboration) reasons.push('先完成一次门店间送零件或转订单')
+  if (!canSpend(state, offer.setup, offer.fixed)) reasons.push('钱要够开店，再留出三天开销')
   return { allowed: reasons.length === 0, reasons }
 }
 
@@ -551,23 +573,24 @@ function openBranch(state, key) {
 }
 
 export function jobStatus(state, job) {
-  if (job.completed !== null) return '已办结'
-  if (job.eta !== null) return '配件在途'
+  if (job.completed !== null) return '已完成'
+  if (job.eta !== null) return '零件运送中'
   if (job.until !== null) {
-    if (job.stage === 'repair') return '维修及复检中'
-    if (job.stage === 'delivery') return '备车交付中'
+    if (job.stage === 'repair') return '正在修车或检查'
+    if (job.stage === 'delivery') return '正在为提车做准备'
     if (job.stage === 'test') return '试驾中'
-    if (job.stage === 'intake') return '接车中'
+    if (job.stage === 'intake') return '正在登记维修'
     return '办理中'
   }
-  if (job.stage === 'delivery' && state.vehicles[job.vehicle] === 0) return '待车源入库'
-  if (job.stage === 'repair' && !job.reserved && state.stores[job.shop].parts[job.part] <= 0) return '待配件'
+  if (job.stage === 'delivery' && state.vehicles[job.vehicle] === 0) return '等新车到店'
+  if (needsPart(state, job)) return '缺零件'
   if (job.ready > state.tick) return '已预约'
   return STAGES[job.stage].waiting
 }
 
 export function jobTitle(job) {
-  if (job.part) return job.title
+  if (job.part) return job.title.replace('轩逸二保', '第二次保养').replace('首单机修 · 待备件', '第一辆待修的车')
+    .replace('预约机修', '预约修车').replace('首店分流保养', '由首店转来的保养').replace('到期保养', '定期保养')
   return VEHICLES[job.vehicle].name + (job.stage === 'lead' || job.stage === 'test' ? '试驾' : '新车订单')
 }
 
@@ -576,7 +599,7 @@ export function act(state, action) {
   if (action.type === 'open' && !state.opened && Object.hasOwn(SITES, action.site) && Object.hasOwn(TEAMS, action.team)) {
     startBusiness(state, action.site, action.team)
   } else if (!state.opened) {
-    error = '请先完成首店筹开'
+    error = '请先开第一家店'
   } else if (action.type === 'pause') {
     state.paused = !state.paused
   } else if (action.type === 'schedule') {
@@ -587,10 +610,10 @@ export function act(state, action) {
       (job.stage === 'intake' || job.until === null) && Number.isInteger(action.bay) &&
       action.bay >= 0 && action.bay < state.stores[job.shop].capacity.repair) {
       job.preferredBay = action.bay
-      log(state, job.shop, job.customer + '已分配工位', '授权、工位和备件齐全后进入 ' + (action.bay + 1) + ' 号工位。', 'service')
+      log(state, job.shop, job.customer + '已选维修台', '车主同意维修方案、车到店且零件齐了，就去 ' + (action.bay + 1) + ' 号台。', 'service')
       dispatch(state)
     } else {
-      error = '该工单或工位已变化，请查看当前排程'
+      error = '车辆或维修台状态有变，请重新看看'
     }
   } else if (action.type === 'branch' && Object.hasOwn(BRANCHES, action.shop) && !state.stores[action.shop]) {
     const eligibility = expansion(state, action.shop)
@@ -598,28 +621,28 @@ export function act(state, action) {
     else error = eligibility.reasons.join('、')
   } else if (action.type === 'policy' && Object.hasOwn(state.policies, action.policy)) {
     if (action.policy === 'transfer' && state.totals.transfers < 1) {
-      error = '完成首次备件调拨及验收后可启用'
+      error = '自己安排过一次从别店送零件后，就能交给店员做'
     } else {
       state.policies[action.policy] = !state.policies[action.policy]
       dispatch(state)
     }
   } else if (action.type === 'part') {
     const job = waitingForParts(state).find(({ id }) => id === action.job)
-    error = job ? requestPart(state, job, action.method) : '该工单的配件已经安排'
+    error = job ? requestPart(state, job, action.method) : '这辆车的零件已经安排好了'
   } else if (action.type === 'stock' && Object.hasOwn(VEHICLES, action.vehicle)) {
     error = supplyVehicle(state, action.vehicle)
   } else if (action.type === 'upgrade' && action.shop === 'hub' && ['repair', 'delivery'].includes(action.resource)) {
     const shop = state.stores.hub
     const repair = action.resource === 'repair'
     const price = repair ? 24_000 : 20_000
-    const label = repair ? '增加快保工位' : '增加交付班次'
+    const label = repair ? '加了一张维修台' : '加了一个提车位'
     if (shop.capacity[action.resource] >= 3 || !canSpend(state, price, 280)) {
-      error = '当前容量或可用资金已达到上限'
+      error = shop.capacity[action.resource] >= 3 ? '这个区域最多放 3 个位置' : '留够开店的钱后，余额还不够增加位置'
     } else {
       state.cash -= price
       shop.fixed += 280
       shop.capacity[action.resource] += 1
-      log(state, 'hub', label, '新资源已加入排程，后续每日固定支出增加 ¥280。', 'milestone',
+      log(state, 'hub', label, '店里现在能多接待一辆车，每天开销增加 ¥280。', 'milestone',
         { kind: 'upgrade', resource: action.resource, slot: shop.capacity[action.resource] - 1 })
       dispatch(state)
     }

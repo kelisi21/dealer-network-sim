@@ -1,28 +1,29 @@
-import { jobsInSlots, jobStatus } from './game.mjs?v=3'
+import { dayOf, jobsInSlots, jobStatus, needsPart } from './game.mjs?v=4'
+import { projectAt } from './camera.mjs?v=4'
+import { MODELS, NEW_ENERGY_MODELS, VEHICLES, vehicleImage } from './vehicles.mjs?v=4'
 
 export const SCENE_WIDTH = 1200
 export const SCENE_HEIGHT = 650
 
 const SHOPS = {
-  hub: { ox: 563, oy: 119, w: 13, d: 8.15, showroom: [2.7, 4.3], desk: [1.8, 2],
+  hub: { ox: 563, oy: 150, w: 13, d: 8.15, showroom: [2.7, 4.3], secondCar: [5.3, 3.24], desk: [1.8, 2],
     parts: [7.15, 1.5], intake: [10.55, 8.9], waiting: [[9.12, 8.92], [12.15, 8.92]],
     bays: [[8.6, 4.04], [10.22, 4.04], [11.85, 4.04]], deliveries: [[5.45, 6.40], [7.0, 6.40], [8.55, 6.40]] },
-  retail: { ox: 595, oy: 146, w: 10, d: 7.5, showroom: [2.85, 4.15], secondCar: [6.0, 4.1], desk: [4.6, 1.85] },
-  service: { ox: 573, oy: 139, w: 11.3, d: 7.85, desk: [1.75, 2], parts: [7.0, 1.53],
+  retail: { ox: 595, oy: 163, w: 10, d: 7.5, showroom: [2.85, 4.15], secondCar: [6.0, 4.1], desk: [4.6, 1.85] },
+  service: { ox: 573, oy: 161, w: 11.3, d: 7.85, desk: [1.75, 2], parts: [7.0, 1.53],
     intake: [2.55, 6.25], waiting: [[5.5, 8.75], [7.22, 8.75]], bays: [[8.3, 4.86]] },
 }
 
 const SCENE_COLORS = {
-  fuel: '#749b96', electric: '#7098bc', cream: '#eeeadd', gold: '#d4a771',
   asphalt: '#9ba8a5', ground: '#d4ddc1', shade: '#6d7d7250', wall: '#f7f3e3', glass: '#aad0cc',
 }
 
 const LABELS = {
-  open: '开门营业', testOut: '试驾出发', testReturn: '试驾回店', intake: '到店接车',
+  open: '开门营业', testOut: '顾客出发试开', testReturn: '顾客试开后回店', intake: '车辆到店登记维修',
   customerIn: '客户进入展厅',
-  deliveryStart: '开到交付位', deliveryDone: '车主验车后驶离', repairStart: '车辆入位，工位开始作业',
-  repairDone: '复检完成，客户取车', partsSent: '配件发出', partsArrive: '配件验收入库',
-  stockArrive: '新车验收入库', upgrade: '新设备就位', handoff: '订单送达全功能店',
+  deliveryStart: '新车开到提车区', deliveryDone: '车主检查后开走新车', repairStart: '车开上维修台，技师开始工作',
+  repairDone: '修好并检查完毕，车主来取车', partsSent: '零件已发出', partsArrive: '零件送到店里',
+  stockArrive: '订购的新车到店', upgrade: '新设备就位', handoff: '首店接到订单，准备新车',
 }
 
 export const replayable = (event) => ['deliveryDone', 'repairDone', 'testReturn', 'partsArrive', 'handoff'].includes(event.visual?.kind)
@@ -42,9 +43,24 @@ export function clipFrame(clip, now) {
   return null
 }
 
-const project = (layout, x, y, z = 0) => [layout.ox + (x - y) * 42, layout.oy + (x + y) * 19.7 - z]
+const project = (layout, x, y, z = 0) => projectAt(layout.ox, layout.oy, 42, x, y, z)
 const shade = (fill, factor) => '#' + [1, 3, 5].map((i) =>
   Math.min(255, Math.round(parseInt(fill.slice(i, i + 2), 16) * factor)).toString(16).padStart(2, '0')).join('')
+const carArt = new Map()
+let artworkReady
+
+function loadArtwork() {
+  artworkReady ??= Promise.all(MODELS.map((model) => new Promise((resolve) => {
+    const img = new Image()
+    img.onload = () => {
+      carArt.set(model, img)
+      resolve()
+    }
+    img.onerror = resolve
+    img.src = vehicleImage(model)
+  })))
+  return artworkReady
+}
 
 function shape(ctx, points, fill, stroke) {
   ctx.beginPath()
@@ -95,37 +111,57 @@ function tree(ctx, l, x, y, scale = 1) {
   oval(ctx,cx+8*scale,cy-28*scale,12*scale,13*scale,'#91ae77')
 }
 
-function car(ctx, l, p, color, lift = 0, yaw = 0) {
+function car(ctx, l, p, id, lift = 0, yaw = 0) {
+  const { width, length, roof, shape: body, color } = VEHICLES[id]
   const cos = Math.cos(yaw), sin = Math.sin(yaw)
   const point = (x, y, z = 0) => project(l, p[0]+x*cos-y*sin, p[1]+x*sin+y*cos, z+lift)
   const [sx,sy] = project(l,...p)
-  oval(ctx,sx+3,sy+6,41,19,SCENE_COLORS.shade)
-  for (const x of [-.57,.57]) for (const y of [-.66,.67]) {
-    const [u,v] = point(x,y,7)
-    oval(ctx,u,v,6,6,'#384641')
-    oval(ctx,u,v,2.6,2.8,'#b9c4b4')
+  oval(ctx, sx+3, sy+6, 45*length, 20*width, SCENE_COLORS.shade)
+  const side = cos + sin >= 0 ? 1 : -1
+  const front = cos - sin >= 0
+  const bumper = front ? length : -length
+  const deck = body === 'SUV' ? 21 : 17
+  const skin = carArt.get(id)
+  if (!skin) {
+    for (const x of [-width, width]) for (const y of [-length*.60, length*.60]) {
+      const [u,v] = point(x,y,7)
+      oval(ctx,u,v,6,6,'#384641')
+      oval(ctx,u,v,2.6,2.8,'#b9c4b4')
+    }
   }
-  const hull = [[-.42,-1.09],[.38,-1.09],[.57,-.84],[.57,.84],[.38,1.11],[-.42,1.11],[-.57,.84],[-.57,-.84]]
-  const hi = hull.map(([x,y])=>point(x,y,16))
-  const lo = hull.map(([x,y])=>point(x,y,7))
-  const faces = hi.map((p0,i) => {
-    const j = (i+1)%hi.length
-    return [p0,hi[j],lo[j],lo[i]]
-  }).sort((a,b) => a[0][1]+a[1][1]-b[0][1]-b[1][1])
-  for (const face of faces) shape(ctx,face,shade(color,.75))
-  shape(ctx,hi,color,'#52695744')
-  const a=point(-.42,-.54,17),b=point(.42,-.54,17),c=point(.43,.68,17),d=point(-.43,.68,17)
-  const ra=point(-.36,-.36,30),rb=point(.36,-.36,30),rc=point(.36,.31,30),rd=point(-.36,.31,30)
-  shape(ctx,[a,ra,rb,b],'#567178')
-  shape(ctx,[ra,rd,d,a],'#537079')
-  shape(ctx,[b,rb,rc,c],'#466675')
-  shape(ctx,[rd,rc,c,d],'#395762')
-  shape(ctx,[ra,rb,rc,rd],shade(color,1.15))
-  line(ctx,rd,rc,'#e8f5ed',1.15)
-  for (const x of [-.36,.20]) {
-    line(ctx,point(x,1.09,15),point(x+.16,1.09,15),'#fff5cd',2.5)
-    line(ctx,point(x,-1.08,14),point(x+.16,-1.08,14),'#ca6655',2)
+
+  const hull = [[-.72,-1],[.72,-1],[1,-.78],[1,.78],[.72,1],[-.72,1],[-1,.78],[-1,-.78]]
+  const deckPoints = hull.map(([x,y])=>point(x*width,y*length,deck))
+  shape(ctx, deckPoints, color, '#344a443d')
+  shape(ctx, [point(-width*.72,bumper,deck),point(width*.72,bumper,deck),
+    point(width*.67,bumper,7),point(-width*.67,bumper,7)], shade(color,.65))
+  line(ctx, point(-width*.52,bumper,8),point(width*.52,bumper,8),'#384643',2)
+
+  const rear = body === 'SUV' ? -.79 : -.49
+  const a=point(-width*.90,length*rear,deck), b=point(width*.90,length*rear,deck)
+  const c=point(width*.88,length*.64,deck), d=point(-width*.88,length*.64,deck)
+  const ra=point(-width*.69,length*(rear+.14),roof), rb=point(width*.69,length*(rear+.14),roof)
+  const rc=point(width*.69,length*.24,roof), rd=point(-width*.69,length*.24,roof)
+  shape(ctx,[a,ra,rb,b],'#50646a')
+  shape(ctx,[ra,rd,d,a],'#657a80')
+  shape(ctx,[b,rb,rc,c],'#415762')
+  shape(ctx,[rd,rc,c,d],'#405866')
+  shape(ctx,[ra,rb,rc,rd],shade(color,1.20),'#fff9e84d')
+  line(ctx,rd,rc,'#e6ecd9',1)
+
+  if (skin) {
+    // Use the official left-facing side view on the visible side of the car.
+    const [fromX,fromY] = point(side*width,length,roof+2)
+    const [toX,toY] = point(side*width,-length,roof+2)
+    ctx.save()
+    ctx.transform((toX-fromX)/skin.width,(toY-fromY)/skin.width,0,(roof+2)/skin.height,fromX,fromY)
+    ctx.drawImage(skin,0,0)
+    ctx.restore()
   }
+  const lamp = front ? '#fff5d3' : '#e77a68'
+  const bar = id === 'n7' || id === 'nx8'
+  const segments = bar ? [[-.54,.54]] : [[-.61,-.24],[.24,.61]]
+  for (const [start,end] of segments) line(ctx, point(width*start,bumper,deck-2),point(width*end,bumper,deck-2),lamp,2.2)
 }
 
 function person(ctx, l, p, role, motion = 0, carries = false) {
@@ -206,14 +242,10 @@ function renderGround(ctx, model, vacant) {
   const [dx,dy] = l.desk
   box(ctx,l,dx,dy,1.65,.49,28,'#86a99d',7)
   box(ctx,l,dx+.32,dy+.05,.40,.19,6,'#527376',35)
-  box(ctx,l,dx+1.95,dy+1.1,.80,.37,20,'#d7b17f',7)
+  if (model.id !== 'hub') box(ctx,l,dx+1.95,dy+1.1,.80,.37,20,'#d7b17f',7)
   if (l.showroom) {
-    const [x,y] = l.showroom
-    tile(ctx,l,x-.76,y-1.25,1.54,2.58,'#dae2d5',7)
-    car(ctx,l,l.showroom,SCENE_COLORS.fuel,7)
-    if (l.secondCar) {
-      tile(ctx,l,l.secondCar[0]-.77,l.secondCar[1]-1.27,1.54,2.59,'#dbe2d6',7)
-      car(ctx,l,l.secondCar,SCENE_COLORS.electric,7)
+    for (const [x,y] of [l.showroom, l.secondCar]) tile(ctx,l,x-.76,y-1.28,1.52,2.61,'#dbe2d6',7)
+    if (model.id === 'retail') {
       box(ctx,l,7.52,5.8,1.37,.49,19,'#9fb3a2',7)
       box(ctx,l,8,6.51,.52,.38,12,'#c5ad8c',7)
     }
@@ -243,48 +275,55 @@ export function describeScene(state, id) {
   const jobs = state.jobs.filter((job) => job.shop === id && job.completed === null)
   const targets = []
   const people = []
+  const display = []
   if (!open) return { layout, id, open, targets, people, jobs, waiting:[], bays:[], deliveries:[] }
   people.push({ point: [layout.desk[0]+.22,layout.desk[1]+.82], role:'advisor' })
 
   if (layout.showroom) {
-    targets.push(target(layout,'sales',layout.showroom,'展厅 · 试驾','展厅和试驾预约'))
+    const day = dayOf(state.tick)
+    const otherModels = id === 'retail' ? NEW_ENERGY_MODELS : ['n7','n6','nx7','nx8','teana','sylphy']
+    const featured = otherModels[(day-1) % otherModels.length]
+    const main = id === 'retail' ? otherModels[day % otherModels.length] : day % 2 ? 'sylphy' : 'teana'
+    display.push({ vehicle:main, position:layout.showroom }, { vehicle:featured, position:layout.secondCar })
+    targets.push(target(layout,'sales',layout.showroom,'展厅 · 看车试驾','打开看车区和试驾安排'))
+    targets.push(target(layout,'model:'+featured,layout.secondCar,VEHICLES[featured].name,'查看展车 '+VEHICLES[featured].name,'',26))
     const lead = jobs.find(({ stage }) => ['lead','test','contract'].includes(stage))
     if (lead && (lead.stage !== 'test' || lead.until === null)) {
       const p = [layout.showroom[0]+1.08,layout.showroom[1]+.50]
       people.push({ point:p, role:'visitor', job:lead.id }, { point:[p[0]+.49,p[1]-.32], role:'advisor' })
-      targets.push(target(layout,'job:'+lead.id,p,'',lead.customer+' · 试驾预约'))
+      targets.push(target(layout,'job:'+lead.id,p,'',lead.customer+' · 看车和试驾'))
     }
   }
   if (layout.parts) {
-    targets.push(target(layout,'parts',[layout.parts[0]+.72,layout.parts[1]+.24],'配件库','配件库和在途库存','',26))
+    targets.push(target(layout,'parts',[layout.parts[0]+.72,layout.parts[1]+.24],'零件库','查看库里的零件和运送进度','',26))
     people.push({ point:[layout.parts[0]+1.04,layout.parts[1]+.87], role:'courier' })
   }
   const bays = jobsInSlots(state,id,'repair').map((job,i) => {
     const position = layout.bays[i]
-    targets.push(target(layout,job?'job:'+job.id:'bay:'+i,position,job?'维修中':'工位 '+(i+1),
-      job?job.customer+' · 维修工位 '+(i+1):'维修工位 '+(i+1),job?'live':'',job?35:10))
+    targets.push({ ...target(layout,job?'job:'+job.id:'bay:'+i,position,job?'维修中':'维修台 '+(i+1),
+      job?job.customer+' · '+VEHICLES[job.vehicle].name+'维修中':'打开 '+(i+1)+' 号维修台',job?'live':'',job?35:10), repair: true })
     return { job, position }
   })
   const deliveries = jobsInSlots(state,id,'delivery').map((job,i) => {
     const position = layout.deliveries[i]
-    targets.push(target(layout,job?'job:'+job.id:'delivery',position,job?'交付检查':'交付位 '+(i+1),
-      job?job.customer+' · 交付检查':'交付区 '+(i+1),job?'live':''))
+    targets.push(target(layout,job?'job:'+job.id:'delivery',position,job?'提车前检查':'提车位 '+(i+1),
+      job?job.customer+' · '+VEHICLES[job.vehicle].name+'提车前检查':'打开提车区 '+(i+1),job?'live':''))
     return { job, position }
   })
   const wait = jobs.filter((job) => job.stage === 'repair' && job.until === null)
-  wait.sort((a,b) => Number(jobStatus(state,b)==='待配件')-Number(jobStatus(state,a)==='待配件'))
+  wait.sort((a,b) => Number(needsPart(state,b))-Number(needsPart(state,a)))
   const waiting = wait.slice(0,layout.waiting?.length ?? 0).map((job,i) => {
     const position = layout.waiting[i]
     const status = jobStatus(state,job)
-    targets.push(target(layout,'job:'+job.id,position,status==='待配件'?'待件':status,
-      job.customer+' · '+status,status==='待配件'?'attention':''))
+    targets.push(target(layout,'job:'+job.id,position,status,
+      job.customer+' · '+VEHICLES[job.vehicle].name+' · '+status,needsPart(state,job)?'attention':''))
     return { job, position }
   })
   const intake = jobs.find((job) => job.stage==='intake' && job.until!==null)
-  if (intake) targets.push(target(layout,'job:'+intake.id,layout.intake,'接车中',intake.customer+' · 接车中','live'))
-  else if (layout.intake) targets.push(target(layout,'intake',layout.intake,'接车区','接车区和待派工工单','',10))
-  const parked = id === 'hub' ? ['fuel','electric'].filter((v)=>state.vehicles[v]>0) : []
-  return { layout,id,open,targets,people,jobs,bays,deliveries,waiting,intake,parked,
+  if (intake) targets.push(target(layout,'job:'+intake.id,layout.intake,'登记维修',intake.customer+' · 登记维修','live'))
+  else if (layout.intake) targets.push(target(layout,'intake',layout.intake,'维修登记','维修登记和等待修理的车辆','',10))
+  const parked = id === 'hub' ? MODELS.filter((v)=>state.vehicles[v]>0).slice(0,3) : []
+  return { layout,id,open,targets,people,jobs,bays,deliveries,waiting,intake,parked,display,
     stock:Object.values(store.parts).some((n)=>n>0), active:!state.paused }
 }
 
@@ -294,8 +333,9 @@ function paintPeopleAndCars(ctx, model, time, visual) {
   const tasks = []
   const personAt = (p,role,movement=0) => tasks.push({ p, draw:()=>person(ctx,l,p,role,movement) })
   const carAt = (p,job,lift=7) => {
-    if (job.id !== skip) tasks.push({ p, draw:()=>car(ctx,l,p,SCENE_COLORS[job.vehicle],lift) })
+    if (job.id !== skip) tasks.push({ p, draw:()=>car(ctx,l,p,job.vehicle,lift) })
   }
+  for (const exhibit of model.display) carAt(exhibit.position, { vehicle:exhibit.vehicle, id:'exhibit' })
   for (const staff of model.people) {
     if (!staff.job || staff.job!==skip) personAt(staff.point,staff.role,Math.sin(time/580)*.35)
   }
@@ -344,7 +384,7 @@ function paintMotion(ctx, model, frame, time) {
   const repair = kind.startsWith('repair')
   const test = kind.startsWith('test')
   const road = l.d+2.62
-  const colors = SCENE_COLORS[visual.vehicle] ?? SCENE_COLORS.electric
+  const vehicle = visual.vehicle ?? 'n7'
   const bay = l.bays?.[slot] ?? l.bays?.[0]
   const delivery = l.deliveries?.[slot] ?? l.deliveries?.[0]
   const entrance = [l.w+.28,road]
@@ -400,7 +440,7 @@ function paintMotion(ctx, model, frame, time) {
     if (!repair && p<.26) person(ctx,l,[position[0]+.75,position[1]+1.05-p*2.3],'visitor',p*42)
   }
   const at=travel(path,progress)
-  car(ctx,l,at.p,colors,lift,at.yaw)
+  car(ctx,l,at.p,vehicle,lift,at.yaw)
   if (kind==='repairStart' || (done && repair)) {
     person(ctx,l,[position[0]-.76,position[1]+.5],'tech',time/185)
   }
@@ -421,8 +461,9 @@ export function mountScene(canvas, model, clip, onFrame, frozen) {
   ctx.setTransform(canvas.width/SCENE_WIDTH,0,0,canvas.height/SCENE_HEIGHT,0,0)
   const solid=layer(model,false)
   const before=clip?.events.some(({visual})=>visual.kind==='open') ? layer(model,true) : null
-  let raf, rendered=-Infinity, lastLabel
+  let raf, rendered=-Infinity, lastLabel, disposed=false
   function draw(now) {
+    raf = undefined
     if (now-rendered>=32 || frozen) {
       rendered=now
       const frame=frozen?null:clipFrame(clip,now)
@@ -442,5 +483,13 @@ export function mountScene(canvas, model, clip, onFrame, frozen) {
     if (!frozen && (model.active || clipFrame(clip,now))) raf=requestAnimationFrame(draw)
   }
   draw(performance.now())
-  return ()=>cancelAnimationFrame(raf)
+  if (model.open && carArt.size < MODELS.length) {
+    loadArtwork().then(() => {
+      if (!disposed && raf === undefined) {
+        rendered = -Infinity
+        draw(performance.now())
+      }
+    })
+  }
+  return () => { disposed=true; cancelAnimationFrame(raf) }
 }

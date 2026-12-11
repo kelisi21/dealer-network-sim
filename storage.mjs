@@ -1,4 +1,4 @@
-import { act, createGame, syncClock } from './game.mjs?v=3'
+import { act, createGame, restoreGame, syncClock } from './game.mjs?v=4'
 
 const database = new Promise((resolve, reject) => {
   const request = indexedDB.open('my-dealership', 1)
@@ -16,7 +16,7 @@ export async function loadGame(action, now = Date.now()) {
     const request = store.get('game')
     let result
     request.onsuccess = () => {
-      const state = request.result ?? createGame(now)
+      const state = request.result ? restoreGame(request.result) : createGame(now)
       const before = { deliveries: state.totals.deliveries, repairs: state.totals.repairs }
       const elapsed = Math.max(0, now - state.wall)
       const ticks = syncClock(state, now)

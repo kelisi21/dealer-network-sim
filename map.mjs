@@ -1,3 +1,5 @@
+import { projectAt } from './camera.mjs?v=4'
+
 const PLOT = '#d4dec2'
 const ROAD = '#a2afab'
 const MARK = '#f5efda'
@@ -9,7 +11,7 @@ const PALETTES = {
   block: { top: '#c6d1bd', front: '#adbaa9', side: '#8b9d91', glow: '' },
 }
 
-const point = (x, y, z = 0) => [450 + 26 * (x - y), 54 + 10.8 * (x + y) - z]
+const point = (x, y, z = 0) => projectAt(450, 54, 26, x, y, z)
 
 function polygon(context, points, fill, stroke) {
   context.beginPath()
