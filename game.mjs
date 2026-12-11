@@ -653,30 +653,30 @@ export function jobAppointments(state) {
     if (job.completed !== null) continue
     const { stage, ready } = job
     const timing = jobTiming(job)
-    const add = (title, at, status, edit) => rows.push({ job, title, at, status, edit })
+    const add = (location, title, at, status, edit) => rows.push({ job, location, title, at, status, edit })
     if (stage === 'lead') {
-      add('到店看车', timing?.start ?? ready, timing ? '接待中' : ready > state.tick ? '已预约' : '等接待')
+      add('showroom', '到店看车', timing?.start ?? ready, timing ? '接待中' : ready > state.tick ? '已预约' : '等接待')
     }
     if (stage === 'lead' || stage === 'test') {
       const confirmed = appointmentAt(job)
       const trial = stage === 'test'
       const active = trial && timing
-      add('试驾', confirmed ?? (trial ? timing?.start ?? ready : null),
+      add('trial', '试驾', confirmed ?? (trial ? timing?.start ?? ready : null),
         active ? '试驾中' : confirmed !== undefined ? '已预约' : trial ? '待试驾' : '待安排',
         active ? null : confirmed !== undefined ? '改约' : '选时间')
     }
     if (stage === 'intake') {
-      add('到店登记', ready, timing ? '登记中' : ready > state.tick ? '已预约' : '等登记')
+      add('intake', '到店登记', ready, timing ? '登记中' : ready > state.tick ? '已预约' : '等登记')
     }
     if (stage === 'delivery') {
       const confirmed = appointmentAt(job)
       const inStock = state.vehicles[job.vehicle] > 0
-      add('提车前检查', confirmed ?? timing?.start ?? (inStock && ready > state.tick ? ready : null),
+      add('delivery', '提车前检查', confirmed ?? timing?.start ?? (inStock && ready > state.tick ? ready : null),
         timing ? '检查中' : !inStock ? '等新车到店' : confirmed !== undefined ? '已预约' : '等检查',
         timing ? null : confirmed !== undefined ? '改约' : '选时间')
     }
     if (job.promise !== undefined) {
-      add(job.part ? '取车' : '提车', job.promise,
+      add(job.part ? 'pickup' : 'delivery', job.part ? '取车' : '提车', job.promise,
         job.promise < state.tick ? '已过约定时间' : job.rebooked ? '已改约' : '已约定')
     }
   }

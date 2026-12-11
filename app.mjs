@@ -2,10 +2,10 @@ import {
   BRANCHES, DAY_TICKS, MINUTES_PER_TICK, PARTS, SITES, TEAMS, TICK_MS,
   clockCredit, dayOf, expansion, fixedCost, jobAppointments, jobBilling, jobStatus, jobTiming, jobTitle, moment, needsPart, openingCost, partOptions,
   scheduleChoices, timeOf, waitingForParts,
-} from './game.mjs?v=7'
-import { loadGame } from './storage.mjs?v=7'
+} from './game.mjs?v=8'
+import { loadGame } from './storage.mjs?v=8'
 import { drawMap } from './map.mjs?v=4'
-import { SCENE_HEIGHT, SCENE_WIDTH, clipFrame, describeScene, hasRoute, makeClip, motionTitle, mountScene, replayable } from './scene.mjs?v=7'
+import { SCENE_HEIGHT, SCENE_WIDTH, appointmentSpot, clipFrame, describeScene, hasRoute, makeClip, motionTitle, mountScene, replayable } from './scene.mjs?v=8'
 import { VEHICLES, vehicleImage } from './vehicles.mjs?v=4'
 import { LESSONS, readLesson, saveLesson } from './tutorial.mjs?v=7'
 
@@ -24,7 +24,10 @@ let page = 'overview'
 let selectedShop = 'hub'
 let inspected = null
 let editingAppointment = null
+let locatedAppointment = null
 let zoomedShop = null
+let cameraDrag = null
+let suppressSceneClick = false
 let clip = null
 let stopDrawing
 let catchUp
@@ -444,19 +447,24 @@ function overview(model) {
   const panel = model.open ? fieldDetails(model) : openShop()
   const title = model.open ? state.stores[selectedShop].name : '开起第一家店'
   const zoomed = model.open && zoomedShop === selectedShop
+  const destination = locatedAppointment && appointmentSpot(model, locatedAppointment)
   const affordance = { hub: '点车辆、维修台或零件库，看看可以做什么', retail: '点展车查看车型，点顾客安排试驾', service: '点车辆看维修进度，点空维修台安排车辆' }
-  const markers = model.targets.map(({key,label,name,status,x,y,repair,secondary})=>`
+  const markers = model.targets.map((spot) => {
+    const { key, label, name, status, x, y, repair, secondary } = spot
+    return `
     <button type="button" data-inspect="${key}" aria-label="${name}" aria-pressed="${inspected===key}"
       ${repair?'data-repair':''}
+      ${spot === destination ? 'data-located' : ''}
       class="scene-spot ${status} ${label?'labelled':''} ${secondary?'secondary-spot':''} ${selectedShop==='hub' && ((lesson===1 && key==='sales') || (lesson===2 && repair) || (lesson===3 && key==='parts'))?'guided-target':''}"
       style="--x:${x}%;--y:${y}%">
       ${label ? '<span>' + label + '</span>' : ''}
-    </button>`).join('')
+    </button>`
+  }).join('')
   return `<section class="stage-card" aria-labelledby="stage-name">
     ${tutorialBand()}
     <div class="stage-layout">
     <div class="shop-stage">
-      <div class="shop-camera${zoomed ? ' zoomed' : ''}" data-shop="${selectedShop}"${zoomed ? ' tabindex="0" aria-label="门店画面，可滚动查看"' : ''}>
+      <div class="shop-camera${zoomed ? ' zoomed' : ''}" data-shop="${selectedShop}"${zoomed ? ' tabindex="0" role="region" aria-label="门店画面，拖动或用方向键移动"' : ''}>
         <div class="shop-world">
           <canvas id="shop-scene" width="${SCENE_WIDTH*2}" height="${SCENE_HEIGHT*2}" aria-hidden="true"></canvas>
           <div class="scene-spots">${markers}</div>
@@ -464,7 +472,7 @@ function overview(model) {
       </div>
       <div class="stage-title">
         <h1 id="stage-name">${title}</h1>
-        <p>${model.open ? affordance[model.id] : '先选店址，决定能同时接待多少辆车'}</p>
+        <p>${zoomed ? '按住画面拖动，点车辆或区域查看详情' : model.open ? affordance[model.id] : '先选店址，决定能同时接待多少辆车'}</p>
       </div>
       <div class="motion-caption" data-playing hidden role="status"></div>
       ${model.open ? `<button type="button" class="button scene-zoom" data-zoom aria-pressed="${zoomed}">${zoomed ? '恢复全景' : '放大画面'}</button>` : ''}
@@ -507,7 +515,7 @@ function network() {
     ${milestones()}`
 }
 
-function appointmentRow({ job, title, at, status, edit }) {
+function appointmentRow({ job, location, title, at, status, edit }) {
   const times = edit ? scheduleChoices(state, job).filter(time => edit !== '改约' || time !== at) : []
   const expanded = times.length > 0 && editingAppointment === job.id
   const controls = times.length ? `<button type="button" class="button small"
@@ -517,10 +525,11 @@ function appointmentRow({ job, title, at, status, edit }) {
     ${times.map(time => action('schedule', moment(time),
       'data-job="' + job.id + '" data-at="' + time + '" aria-label="确认' + job.customer + title + ' ' + moment(time) + '"')).join('')}
   </td></tr>` : ''
-  return `<tr>
+  return `<tr data-appointment-job="${job.id}" data-location="${location}">
     <td class="appointment-time">${at == null ? '待定' : `<span>第 ${dayOf(at)} 日</span><b>${timeOf(at)}</b>`}</td>
     <th scope="row">${job.customer}<small>${labels[job.shop]} · ${VEHICLES[job.vehicle].name}</small></th>
-    <td><div class="appointment-item"><div><span>${title}</span><small>${status}</small></div>${controls}</div></td>
+    <td><div class="appointment-item"><div><button type="button" class="appointment-link" data-locate-appointment="${job.id}:${location}"
+      aria-label="${title} · ${job.customer} · 查看现场">${title}</button><small>${status}</small></div>${controls}</div></td>
   </tr>${choices}`
 }
 
@@ -656,8 +665,9 @@ function updateClock(credit = clockCredit(state)) {
   }
 }
 
-function render() {
+function render({ centerAppointment = false } = {}) {
   stopDrawing?.()
+  if (locatedAppointment && locatedAppointment.key !== inspected) locatedAppointment = null
   const focused = document.activeElement
   const keepFocus = focused instanceof HTMLButtonElement && view.contains(focused) ? { ...focused.dataset } : null
   const detailOpen = view.querySelector('.floor-details')?.open
@@ -680,8 +690,18 @@ function render() {
   const newPanel = view.querySelector('.stage-sheet')
   const camera = view.querySelector('.shop-camera.zoomed')
   if (camera) {
-    if (oldCamera?.dataset.shop === camera.dataset.shop) camera.scrollTo(...cameraPosition)
-    else camera.scrollLeft = (camera.scrollWidth-camera.clientWidth)/2
+    if (!centerAppointment && oldCamera?.dataset.shop === camera.dataset.shop) {
+      camera.scrollTo(...cameraPosition)
+    } else {
+      const destination = camera.querySelector('[data-located]')?.getBoundingClientRect()
+      const bounds = camera.getBoundingClientRect()
+      camera.scrollTo(
+        destination ? destination.x + (destination.width - bounds.width)/2 - bounds.x : (camera.scrollWidth - bounds.width)/2,
+        destination ? destination.y + (destination.height - bounds.height)/2 - bounds.y : (camera.scrollHeight - bounds.height)/2,
+      )
+    }
+    if (cameraDrag?.shop === selectedShop && cameraDrag.moved) camera.classList.add('dragging')
+    if (oldCamera && focused === oldCamera) camera.focus({ preventScroll: true })
   }
   if (oldPanel && newPanel?.dataset.panel === oldPanel.dataset.panel) newPanel.firstElementChild.scrollTop = scroll
   if (detailOpen && view.querySelector('.floor-details')) view.querySelector('.floor-details').open = true
@@ -782,6 +802,61 @@ function setInspection(next) {
   }
 }
 
+function locateAppointment({ appointmentJob, location }) {
+  const job = state.jobs.find(({ id }) => id === Number(appointmentJob))
+  if (!job || job.completed !== null) {
+    showMessage('这项预约已办理完毕')
+    return
+  }
+  page = 'overview'
+  selectedShop = job.shop
+  inspected = 'job:' + job.id
+  locatedAppointment = { key: inspected, location }
+  editingAppointment = null
+  clip = null
+  render({ centerAppointment: true })
+  window.scrollTo({ top: 0 })
+  view.querySelector('[data-located]')?.focus({ preventScroll: true })
+}
+
+document.addEventListener('pointerdown', (event) => {
+  if (!event.isPrimary || event.button !== 0) return
+  suppressSceneClick = false
+  const camera = event.target.closest('.shop-camera.zoomed')
+  cameraDrag = camera ? {
+    shop: camera.dataset.shop, pointer: event.pointerId, x: event.clientX, y: event.clientY,
+    left: camera.scrollLeft, top: camera.scrollTop, moved: false,
+  } : null
+})
+
+document.addEventListener('pointermove', (event) => {
+  if (cameraDrag?.pointer !== event.pointerId) return
+  const camera = view.querySelector('.shop-camera.zoomed')
+  if (camera?.dataset.shop !== cameraDrag.shop) return
+  const dx = event.clientX - cameraDrag.x
+  const dy = event.clientY - cameraDrag.y
+  if (!cameraDrag.moved) {
+    if (Math.hypot(dx, dy) < 6) return
+    cameraDrag.moved = true
+    suppressSceneClick = true
+    view.setPointerCapture(event.pointerId)
+    camera.classList.add('dragging')
+  }
+  camera.scrollTo(cameraDrag.left - dx, cameraDrag.top - dy)
+})
+
+function endCameraDrag(event) {
+  if (cameraDrag?.pointer !== event.pointerId) return
+  view.querySelector('.shop-camera.dragging')?.classList.remove('dragging')
+  cameraDrag = null
+}
+
+document.addEventListener('pointerup', endCameraDrag)
+document.addEventListener('pointercancel', endCameraDrag)
+view.addEventListener('lostpointercapture', (event) => {
+  if (event.target === view) endCameraDrag(event)
+})
+
 function changeLesson(step) {
   lesson = step
   saveLesson(step)
@@ -823,8 +898,15 @@ function handleTutorial(action) {
 }
 
 document.addEventListener('click', (event) => {
+  if (!state) return
   const button = event.target.closest('button')
-  if (!button || !state) return
+  if (suppressSceneClick && event.detail > 0 && button?.matches('.scene-spot')) return
+  const row = event.target.closest('[data-appointment-job]')
+  if (row && (!button || button.hasAttribute('data-locate-appointment'))) {
+    locateAppointment(row.dataset)
+    return
+  }
+  if (!button) return
   const data = button.dataset
   if (data.tutorial) {
     handleTutorial(data.tutorial)
@@ -874,6 +956,12 @@ document.addEventListener('click', (event) => {
 })
 document.addEventListener('keydown', (event) => {
   if (event.key==='Escape' && inspected) setInspection(null)
+  if (!event.target.matches('.shop-camera.zoomed')) return
+  const offset = { ArrowLeft: [-64, 0], ArrowRight: [64, 0], ArrowUp: [0, -64], ArrowDown: [0, 64] }[event.key]
+  if (offset) {
+    event.preventDefault()
+    event.target.scrollBy(...offset)
+  }
 })
 
 document.addEventListener('visibilitychange', () => {

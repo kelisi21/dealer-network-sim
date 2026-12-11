@@ -1,4 +1,4 @@
-import { dayOf, jobsInSlots, jobStatus, needsPart } from './game.mjs?v=7'
+import { dayOf, jobsInSlots, jobStatus, needsPart } from './game.mjs?v=8'
 import { projectAt } from './camera.mjs?v=4'
 import { MODELS, NEW_ENERGY_MODELS, VEHICLES, vehicleImage } from './vehicles.mjs?v=4'
 import { SCENE_WIDTH, SCENE_HEIGHT, SHOPS, followPath, parkedHeading, shopMotion } from './shop-layout.mjs?v=6'
@@ -312,9 +312,9 @@ function renderGround(ctx, model, vacant) {
   for (const { position } of bays) paintBay(ctx,l,position)
 }
 
-function target(layout, key, position, label, name, status = '', z = 21) {
+function target(layout, key, position, label, name, status = '', z = 21, location) {
   const [x,y] = project(layout,...position,z)
-  return { key, label, name, status, x: x/SCENE_WIDTH*100, y:y/SCENE_HEIGHT*100 }
+  return { key, label, name, status, location, x: x/SCENE_WIDTH*100, y:y/SCENE_HEIGHT*100 }
 }
 
 export function describeScene(state, id) {
@@ -334,8 +334,8 @@ export function describeScene(state, id) {
     const featured = otherModels[(day-1) % otherModels.length]
     const main = id === 'retail' ? otherModels[day % otherModels.length] : day % 2 ? 'sylphy' : 'teana'
     display.push({ vehicle:main, position:layout.showroom }, { vehicle:featured, position:layout.secondCar })
-    targets.push(target(layout,'sales',layout.showroom,'展厅 · 看车试驾','打开看车区和试驾安排'))
-    targets.push(target(layout,'sales',layout.trial,'试驾车位','查看试驾安排','',15))
+    targets.push(target(layout,'sales',layout.showroom,'展厅 · 看车试驾','打开看车区和试驾安排','',21,'showroom'))
+    targets.push(target(layout,'sales',layout.trial,'试驾车位','查看试驾安排','',15,'trial'))
     targets.push({ ...target(layout,'model:'+featured,layout.secondCar,VEHICLES[featured].name,'查看展车 '+VEHICLES[featured].name,'',26), secondary: true })
     const lead = jobs.find(({ stage }) => ['test','contract'].includes(stage))
     if (lead && (lead.stage !== 'test' || lead.until === null)) {
@@ -357,7 +357,7 @@ export function describeScene(state, id) {
   const deliveries = jobsInSlots(state,id,'delivery').map((job,i) => {
     const position = layout.deliveries[i]
     targets.push(target(layout,job?'job:'+job.id:'delivery',position,job?'提车前检查':'提车位 '+(i+1),
-      job?job.customer+' · '+VEHICLES[job.vehicle].name+'提车前检查':'打开提车区 '+(i+1),job?'live':''))
+      job?job.customer+' · '+VEHICLES[job.vehicle].name+'提车前检查':'打开提车区 '+(i+1),job?'live':'',21,'delivery'))
     return { job, position }
   })
   const waiting = jobs.filter((job) => job.stage === 'repair' && job.until === null && job.waitingSlot !== undefined).map((job) => {
@@ -368,8 +368,8 @@ export function describeScene(state, id) {
     return { job, position }
   })
   const intake = jobs.find((job) => job.stage==='intake' && job.until!==null)
-  if (intake) targets.push(target(layout,'job:'+intake.id,layout.intake,'登记维修',intake.customer+' · 登记维修','live'))
-  else if (layout.intake) targets.push(target(layout,'intake',layout.intake,'维修登记','维修登记和等待修理的车辆','',10))
+  if (intake) targets.push(target(layout,'job:'+intake.id,layout.intake,'登记维修',intake.customer+' · 登记维修','live',21,'intake'))
+  else if (layout.intake) targets.push(target(layout,'intake',layout.intake,'维修登记','维修登记和等待修理的车辆','',10,'intake'))
   const parked = []
   if (layout.garage) {
     const total = Object.values(state.vehicles).reduce((sum, count) => sum+count, 0)
@@ -388,6 +388,16 @@ export function describeScene(state, id) {
     ? jobs.find(job => ['lead','test'].includes(job.stage))?.vehicle ?? lastTrial?.visual.vehicle ?? display[0].vehicle : null
   return { layout,id,open,targets,people,jobs,bays,deliveries,waiting,intake,parked,display,trial,
     stock:Object.values(store.parts).some((n)=>n>0), active:!state.paused }
+}
+
+export function appointmentSpot({ targets }, { key, location }) {
+  if (location !== 'trial' && location !== 'showroom') {
+    const vehicle = targets.find(spot => spot.key === key)
+    if (vehicle) return vehicle
+  }
+  const area = location === 'pickup' ? 'intake' : location
+  const spots = targets.filter(spot => spot.location === area)
+  return spots.find(spot => !spot.key.startsWith('job:')) ?? spots[0]
 }
 
 function sceneCars(model) {
