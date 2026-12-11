@@ -113,7 +113,6 @@ h2 { font-size: 17px; line-height: 1.45; }
 }
 .lesson + .stage-layout { --stage-height: clamp(420px, calc(100svh - 226px), 795px); }
 .shop-stage {
-  --camera-top: clamp(100px, 8vw, 124px);
   position: relative;
   isolation: isolate;
   container-type: size;
@@ -127,7 +126,7 @@ h2 { font-size: 17px; line-height: 1.45; }
 }
 .shop-camera {
   position: absolute;
-  inset: var(--camera-top) 0 0;
+  inset: 0;
   overflow: clip;
 }
 .shop-camera[tabindex] {
@@ -503,7 +502,6 @@ progress::-moz-progress-bar { background: #4a7f6b; }
   }
   .stage-sheet { margin: 0 9px 8px; }
   .stage-sheet .desk { box-shadow: none; height: min(470px, 60svh); }
-  .shop-stage { --camera-top: 73px; }
   .workspace { grid-template-columns: 1fr; }
   .network-header { align-items: start; flex-wrap: wrap; }
   .lesson { grid-template-columns: auto minmax(0, 1fr); gap: 7px 10px; }
