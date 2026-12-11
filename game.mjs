@@ -41,6 +41,9 @@ export const BRANCHES = {
 
 const INITIAL_PARTS = { maintenance: 6, electric: 4, repair: 3 }
 const CREDIT_BUFFER = 3
+const SAVE_VERSION = 4
+const EXPRESS_FEE = 80
+const EXPRESS_TICKS = 2
 const STAGES = {
   lead: { resource: 'sales', ticks: 1, waiting: '等顾问联系' },
   test: { resource: 'sales', ticks: 1, waiting: '待试驾' },
@@ -55,8 +58,7 @@ const SALES_ROTATION = ['n7', 'sylphy', 'n6', 'teana', 'nx7', 'nx8']
 const LEGACY_MODELS = { fuel: 'sylphy', electric: 'n7' }
 const initialStock = () => Object.fromEntries(MODELS.map((id) => [id, 0]))
 
-export function restoreGame(state) {
-  if (state.version !== 1) return state
+function restoreModels(state) {
   const stock = initialStock()
   for (const [id, amount] of Object.entries(state.vehicles)) stock[LEGACY_MODELS[id] ?? id] = amount
   state.vehicles = stock
@@ -64,7 +66,80 @@ export function restoreGame(state) {
     const model = LEGACY_MODELS[item.vehicle]
     if (model) item.vehicle = model
   }
-  state.version = 2
+}
+
+function previousShippingFee(state, job) {
+  const sent = state.events.find(({ visual }) => visual?.kind === 'partsSent' && visual.job === job.id)
+  if (sent) return /^加急(?:送零件|调拨) · /.test(sent.title) ? EXPRESS_FEE : 0
+  const shipment = state.shipments.find(({ jobId }) => jobId === job.id)
+  if (shipment) {
+    if (!shipment.source) return 0
+    if (shipment.departed === undefined) return null
+    return shipment.eta - shipment.departed === EXPRESS_TICKS ? EXPRESS_FEE : 0
+  }
+  if (job.stage === 'intake' ||
+      (job.completed === null && job.until === null && job.eta === null && !job.reserved)) return 0
+  const historyCoversJob = state.events.at(-1)?.id <= job.id
+  const unlinkedRush = state.events.some((event) =>
+    !event.visual && event.id > job.id && event.shop === job.shop && /^加急(?:送零件|调拨) · /.test(event.title))
+  return historyCoversJob && !unlinkedRush ? 0 : null
+}
+
+function baseReceipt(job) {
+  if (job.benefit) return 0
+  return (job.part ? PARTS[job.part] : VEHICLES[job.vehicle]).price
+}
+
+function earlierRepair(event) {
+  const benefit = /^本(?:单|次)免检查/.test(event.detail)
+  if (benefit || /^已用到常用保养套件|^常规保养套件已经安装/.test(event.detail)) {
+    return { part: 'maintenance', benefit }
+  }
+  if (/^已用到新能源车检查用品|^新能源检查耗材已经安装/.test(event.detail)) return { part: 'electric' }
+  if (/^已用到修车零件|^机修备件已经安装/.test(event.detail)) return { part: 'repair' }
+  return null
+}
+
+function restorePayments(state) {
+  for (const stats of [state.today, state.totals, ...state.reports]) {
+    // Earlier saves stored revenue minus the cost of vehicles and parts.
+    stats.itemCosts ??= stats.revenue - stats.contribution
+    delete stats.contribution
+  }
+  const jobsById = new Map()
+  for (const job of state.jobs) {
+    jobsById.set(job.id, job)
+    if (job.part && job.shippingFee === undefined) job.shippingFee = previousShippingFee(state, job)
+    if (job.completed !== null && (job.part || job.stage === 'delivery')) job.received ??= baseReceipt(job)
+  }
+  for (const event of state.events) {
+    const { visual, earnings } = event
+    if (!['deliveryDone', 'repairDone'].includes(visual?.kind)) continue
+    const service = visual.kind === 'repairDone'
+    if (earnings) {
+      event.payment = { service, received: earnings.revenue, itemCost: earnings.cost, shippingFee: earnings.shippingFee }
+      delete event.earnings
+      continue
+    }
+    const retained = jobsById.get(visual.job)
+    if (retained) {
+      event.payment = jobBilling(retained)
+      continue
+    }
+    const detail = service ? earlierRepair(event) : { vehicle: visual.vehicle }
+    if (!detail) continue
+    const job = { ...detail, id: visual.job, shop: event.shop, completed: event.tick }
+    if (service) job.shippingFee = previousShippingFee(state, job)
+    job.received = baseReceipt(job)
+    event.payment = jobBilling(job)
+  }
+}
+
+export function restoreGame(state) {
+  if (state.version >= SAVE_VERSION) return state
+  if (state.version === 1) restoreModels(state)
+  restorePayments(state)
+  state.version = SAVE_VERSION
   state.revision += 1
   return state
 }
@@ -77,12 +152,12 @@ export const timeOf = (tick, minute = 0) => {
 export const moment = (tick) => '第 ' + dayOf(tick) + ' 日 ' + timeOf(tick)
 
 function statistics() {
-  return { leads: 0, tests: 0, orders: 0, deliveries: 0, repairs: 0, handoffs: 0, transfers: 0, onTime: 0, rebooked: 0, late: 0, revenue: 0, contribution: 0, costs: 0 }
+  return { leads: 0, tests: 0, orders: 0, deliveries: 0, repairs: 0, handoffs: 0, transfers: 0, onTime: 0, rebooked: 0, late: 0, revenue: 0, itemCosts: 0, costs: 0 }
 }
 
 export function createGame(now = Date.now()) {
   return {
-    version: 2,
+    version: SAVE_VERSION,
     opened: false,
     paused: false,
     tick: 0,
@@ -117,8 +192,8 @@ function count(state, key, value = 1) {
   state.totals[key] += value
 }
 
-function log(state, shop, title, detail, type = 'operation', visual) {
-  state.events.unshift({ id: ++state.sequence, tick: state.tick, shop, title, detail, type, visual })
+function log(state, shop, title, detail, type = 'operation', visual, payment) {
+  state.events.unshift({ id: ++state.sequence, tick: state.tick, shop, title, detail, type, visual, payment })
   state.events.length = Math.min(64, state.events.length)
 }
 
@@ -165,7 +240,7 @@ function addService(state, shop, delay, part, options = {}) {
   const vehicle = part === 'electric' ? NEW_ENERGY_MODELS[(day - 1) % NEW_ENERGY_MODELS.length] :
     day % 2 === 0 ? 'teana' : 'sylphy'
   return addJob(state, shop, 'intake', delay, {
-    part, promise, vehicle,
+    part, promise, vehicle, shippingFee: 0,
     title: part === 'repair' ? '预约修车' : '定期保养',
     ...options,
   })
@@ -215,6 +290,30 @@ function finishJob(state, job) {
   }
 }
 
+export function jobBilling(job) {
+  if (job.completed !== null && job.stage === 'test') return null
+  const service = Boolean(job.part)
+  const item = service ? PARTS[job.part] : VEHICLES[job.vehicle]
+  const costs = { service, itemCost: item.cost, shippingFee: service ? job.shippingFee ?? null : 0 }
+  if (job.completed !== null) return { ...costs, received: job.received ?? null }
+  const base = baseReceipt(job)
+  const spread = base ? (service ? 80 : 3_000) : 0
+  return { ...costs, range: [base - spread, base + spread] }
+}
+
+function settleJob(state, job) {
+  const { itemCost, range: [low, high] } = jobBilling(job)
+  const increment = job.part ? 20 : 500
+  // The job ID gives each customer a stable amount within the displayed range.
+  const fraction = (Math.imul(job.id, 0x9e3779b1) >>> 0) / 0x100000000
+  job.received = low + increment * Math.floor(fraction * ((high - low) / increment + 1))
+  count(state, 'revenue', job.received)
+  count(state, 'itemCosts', itemCost)
+  state.cash += job.received
+  finishJob(state, job)
+  return jobBilling(job)
+}
+
 function completeTask(state, job) {
   const shop = state.stores[job.shop]
   const vehicle = VEHICLES[job.vehicle]
@@ -242,7 +341,8 @@ function completeTask(state, job) {
     case 'contract':
       count(state, 'orders')
       job.stage = job.shop === 'retail' ? 'handoff' : 'delivery'
-      log(state, job.shop, job.customer + '订了车', vehicle.name + ' · 店员确认了车型配置和付款方式。', 'sales')
+      log(state, job.shop, job.customer + '订了车', vehicle.name + ' · 店员确认了车型配置和付款方式。', 'sales',
+        undefined, jobBilling(job))
       break
     case 'handoff':
       job.shop = 'hub'
@@ -250,34 +350,28 @@ function completeTask(state, job) {
       shop.handoffs += 1
       count(state, 'handoffs')
       log(state, 'retail', '首店接收新能源订单', '首店会准备好' + job.customer + '的' + vehicle.name + '，顾客去首店提车。', 'cross',
-        showJob(job, 'handoff', { from: 'retail', to: 'hub' }))
+        showJob(job, 'handoff', { from: 'retail', to: 'hub' }), jobBilling(job))
       break
-    case 'delivery':
+    case 'delivery': {
       shop.deliveries += 1
       count(state, 'deliveries')
-      count(state, 'revenue', vehicle.price)
-      count(state, 'contribution', vehicle.price - vehicle.cost)
-      state.cash += vehicle.price
-      finishJob(state, job)
+      const payment = settleJob(state, job)
       log(state, job.shop, job.customer + '提走' + vehicle.name, '已收款、检查车辆，并把资料和用车说明交给顾客。', 'sales',
-        showJob(job, 'deliveryDone'))
+        showJob(job, 'deliveryDone'), payment)
       break
+    }
     case 'intake':
       job.authorized = true
       job.stage = 'repair'
       break
     case 'repair': {
       const part = PARTS[job.part]
-      const amount = job.benefit ? 0 : part.price
       shop.repairs += 1
       count(state, 'repairs')
-      count(state, 'revenue', amount)
-      count(state, 'contribution', amount - part.cost)
-      state.cash += amount
-      finishJob(state, job)
+      const payment = settleJob(state, job)
       log(state, job.shop, job.customer + '取车 · ' + jobTitle(job),
         (job.benefit ?? '已用到' + part.name) + '。车辆已检查，费用已结清。', 'service',
-        showJob(job, 'repairDone'))
+        showJob(job, 'repairDone'), payment)
       break
     }
   }
@@ -325,7 +419,8 @@ function supplyVehicle(state, vehicle) {
   if (!canSpend(state, cost)) return '留够开店的钱后，余额还不够买这台车'
   state.cash -= cost
   shipping(state, { shop: 'hub', vehicle, eta: state.tick + 6 })
-  log(state, 'hub', '进了一台' + VEHICLES[vehicle].name, '预计 ' + moment(state.tick + 6) + ' 送到店。', 'inventory')
+  log(state, 'hub', '进了一台' + VEHICLES[vehicle].name,
+    '已付进车款 ¥' + cost.toLocaleString('zh-CN') + '。预计 ' + moment(state.tick + 6) + ' 送到店。', 'inventory')
   return ''
 }
 
@@ -335,17 +430,19 @@ function supplyPart(state, shop, part, amount = 3) {
   if (!canSpend(state, cost)) return '留够开店的钱后，余额还不够买这批零件'
   state.cash -= cost
   shipping(state, { shop, part, amount, eta: state.tick + 5 })
+  log(state, shop, '补了 ' + amount + ' 件' + PARTS[part].name,
+    '已付零件款 ¥' + cost.toLocaleString('zh-CN') + '。预计 ' + moment(state.tick + 5) + ' 送到店。', 'inventory')
   return ''
 }
 
 export function partOptions(state, job) {
   const source = Object.values(state.stores).find((shop) => shop.id !== job.shop && shop.parts[job.part] > 0)
-  if (source) return [
-    { id: 'normal', label: '从别店取零件', source: source.id, cost: 0, ticks: 5 },
-    { id: 'express', label: '加急送零件', source: source.id, cost: 80, ticks: 2 },
-    { id: 'supplier', label: '向仓库订零件', cost: PARTS[job.part].cost, ticks: 8 },
-  ]
-  return [{ id: 'supplier', label: '向仓库订零件', cost: PARTS[job.part].cost, ticks: 8 }]
+  const supplier = { id: 'supplier', label: '向仓库订零件', cost: PARTS[job.part].cost, ticks: 8, shippingFee: 0 }
+  return source ? [
+    { id: 'normal', label: '从别店取零件', source: source.id, cost: 0, ticks: 5, shippingFee: 0 },
+    { id: 'express', label: '加急送零件', source: source.id, cost: EXPRESS_FEE, ticks: EXPRESS_TICKS, shippingFee: EXPRESS_FEE },
+    supplier,
+  ] : [supplier]
 }
 
 export function needsPart(state, job) {
@@ -366,6 +463,7 @@ function requestPart(state, job, mode) {
   } else {
     state.cash -= choice.cost
   }
+  job.shippingFee = choice.shippingFee
   job.eta = state.tick + choice.ticks
   const estimatedFinish = job.eta + (job.part === 'repair' ? 3 : 2)
   if (estimatedFinish > job.promise) {
@@ -374,8 +472,11 @@ function requestPart(state, job, mode) {
     job.rebooked = true
   }
   shipping(state, { shop: job.shop, source: choice.source, jobId: job.id, part: job.part, eta: job.eta })
+  const charge = choice.id === 'supplier' ? '已付零件款 ¥' + choice.cost :
+    choice.shippingFee ? '已付加急运费 ¥' + choice.shippingFee : '这次送货免运费'
   log(state, job.shop, choice.label + ' · ' + PARTS[job.part].name,
-    '预计 ' + moment(job.eta) + ' 到店。' + (job.rebooked ? '店员已和车主约好新的取车时间。' : '店员已把送货时间告诉车主。'), 'cross',
+    charge + '。预计 ' + moment(job.eta) + ' 到店。' +
+    (job.rebooked ? '店员已和车主约好新的取车时间。' : '店员已把送货时间告诉车主。'), 'cross',
     showJob(job, 'partsSent', { from: choice.source, to: job.shop }))
   return ''
 }
@@ -499,7 +600,8 @@ function dispatch(state) {
     slots[slot] = job
     const cue = SHOW_START[job.stage]
     if (cue) log(state, job.shop, job.customer + cue[0], VEHICLES[job.vehicle].name + ' · ' + jobTitle(job),
-      job.part ? 'service' : 'sales', showJob(job, cue[1]))
+      job.part ? 'service' : 'sales', showJob(job, cue[1]),
+      job.part || job.stage === 'delivery' ? jobBilling(job) : undefined)
   }
 }
 

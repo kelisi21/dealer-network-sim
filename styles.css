@@ -288,6 +288,24 @@ progress::-moz-progress-bar { background: #4a7f6b; }
 .sheet-item, .decision-option { display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%; }
 .sheet-item b, .sheet-item small { display: block; }
 .sheet-item small, .decision-option small { color: var(--muted); }
+.job-summary { display: grid; justify-items: end; gap: 3px; text-align: right; }
+.payment-summary { display: inline-grid; gap: 3px; justify-items: start; max-width: 100%; }
+.payment-badge {
+  display: inline-block;
+  padding: 2px 6px;
+  border-radius: 5px;
+  background: #e8ede2;
+  color: var(--ink);
+  font-size: 11px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.4;
+}
+.payment-badge.paid { background: #deecdd; color: #285d44; }
+.payment-summary .payment-costs { color: var(--muted); font-size: 11px; font-weight: 400; line-height: 1.5; }
+.payment-details { margin-top: 9px; }
+.payment-details .payment-badge { font-size: 13px; }
+.job-summary .payment-summary, .job-next .payment-summary { justify-items: end; }
 .decision-option:first-child { background: #e2edde; }
 .sheet-link { margin-top: 8px; }
 .model-grid { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 8px; }
@@ -363,6 +381,7 @@ progress::-moz-progress-bar { background: #4a7f6b; }
 .job-list b, .job-list small { display: block; margin-bottom: 2px; }
 .job-list small, .supply-list small { color: var(--muted); font-size: 11px; }
 .job-next { text-align: right; color: #375e66; font-size: 12px; }
+.job-next .payment-summary { display: grid; margin: 3px 0; }
 .supply-list li { display: flex; align-items: center; gap: 7px; padding: 6px 0; border-top: 1px solid var(--line); font-size: 12px; }
 .supply-list span { margin-right: auto; }
 .supply-list small { margin-left: 4px; }
@@ -381,6 +400,7 @@ progress::-moz-progress-bar { background: #4a7f6b; }
 .event.milestone i, .event.service i { background: #699984; }
 .event time, .event p { color: var(--muted); font-size: 11px; line-height: 1.55; }
 .event b { display: block; font-size: 13px; line-height: 1.55; }
+.event .payment-summary { margin: 4px 8px 2px 0; }
 .text-button { border: 0; background: transparent; color: #25624e; padding: 4px 0; font-size: 12px; font-weight: 700; }
 .history-card { margin-top: 12px; }
 .table-wrap { overflow-x: auto; }

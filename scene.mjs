@@ -1,4 +1,4 @@
-import { dayOf, jobsInSlots, jobStatus, needsPart } from './game.mjs?v=4'
+import { dayOf, jobsInSlots, jobStatus, needsPart } from './game.mjs?v=5'
 import { projectAt } from './camera.mjs?v=4'
 import { MODELS, NEW_ENERGY_MODELS, VEHICLES, vehicleImage } from './vehicles.mjs?v=4'
 

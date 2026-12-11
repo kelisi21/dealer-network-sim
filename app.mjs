@@ -1,11 +1,11 @@
 import {
   BRANCHES, DAY_TICKS, MINUTES_PER_TICK, PARTS, SITES, TEAMS, TICK_MS,
-  clockCredit, dayOf, expansion, fixedCost, jobStatus, jobTiming, jobTitle, moment, openingCost, partOptions,
+  clockCredit, dayOf, expansion, fixedCost, jobBilling, jobStatus, jobTiming, jobTitle, moment, needsPart, openingCost, partOptions,
   scheduleChoices, timeOf, waitingForParts,
-} from './game.mjs?v=4'
-import { loadGame } from './storage.mjs?v=4'
+} from './game.mjs?v=5'
+import { loadGame } from './storage.mjs?v=5'
 import { drawMap } from './map.mjs?v=4'
-import { SCENE_HEIGHT, SCENE_WIDTH, clipFrame, describeScene, hasRoute, motionTitle, mountScene, replayable } from './scene.mjs?v=4'
+import { SCENE_HEIGHT, SCENE_WIDTH, clipFrame, describeScene, hasRoute, motionTitle, mountScene, replayable } from './scene.mjs?v=5'
 import { VEHICLES, vehicleImage } from './vehicles.mjs?v=4'
 import { LESSONS, readLesson, saveLesson } from './tutorial.mjs?v=4'
 
@@ -34,6 +34,33 @@ let lesson = null
 
 function action(type, label, attributes = '', classes = '') {
   return `<button type="button" class="button ${classes}" data-act="${type}" ${attributes}>${label}</button>`
+}
+
+function receiptLabel({ range, received }, ifSold = false) {
+  if (!range) return received === null ? '旧记录缺少收款金额' : '实际收款 ' + money(received)
+  const [low, high] = range
+  if (low === high) return '本次免费'
+  return (ifSold ? '卖出后预计收款 ' : '预计收款 ') + money(low) + '–' + money(high)
+}
+
+function paymentSummary(payment, { ifSold = false, chooseShipping = false } = {}) {
+  if (!payment) return ''
+  const cost = (payment.service ? '零件成本 ' : '进车成本 ') + money(payment.itemCost)
+  const fee = chooseShipping ? '运费按送货方式另计' :
+    payment.shippingFee === null ? '旧记录缺少运费' :
+    payment.shippingFee ? '加急运费 ' + money(payment.shippingFee) : payment.service ? '运费 ' + money(0) : ''
+  const paid = Number.isFinite(payment.received)
+  return `<span class="payment-summary">
+    <span class="payment-badge${paid ? ' paid' : ''}">${receiptLabel(payment, ifSold)}</span>
+    <small class="payment-costs">${cost}${fee ? ' · ' + fee : ''}</small>
+  </span>`
+}
+
+function jobPayment(job) {
+  return paymentSummary(jobBilling(job), {
+    ifSold: ['lead', 'test'].includes(job.stage),
+    chooseShipping: needsPart(state, job),
+  })
 }
 
 function showMessage(text) {
@@ -129,7 +156,8 @@ function groupJobs(jobs, empty) {
   if (!jobs.length) return '<p class="quiet">' + empty + '</p>'
   return '<div class="sheet-list">' + jobs.map((job) => `
     <button type="button" class="button sheet-item" data-inspect="job:${job.id}">
-      <span><b>${job.customer}</b><small>${jobTitle(job)}</small></span><span>${jobStatus(state, job)}</span>
+      <span><b>${job.customer}</b><small>${jobTitle(job)}</small></span>
+      <span class="job-summary"><span>${jobStatus(state, job)}</span>${jobPayment(job)}</span>
     </button>`).join('') + '</div>'
 }
 
@@ -185,10 +213,13 @@ function jobSheet(job) {
     ${progressMeter('当前办理进度', timing.start, timing.end)}
   </div>` : ''
   let choices = ''
-  if (waitingForParts(state).includes(job)) {
+  if (needsPart(state, job)) {
     choices = `<p class="quiet">缺少${PARTS[job.part].name}。零件送到后，技师才能开工。</p>
       <div class="decision-options">${partOptions(state, job).map((option) =>
-      action('part', `<span>${option.label}</span><small>${moment(state.tick + option.ticks)} 到店 · ${option.cost ? money(option.cost) : '免费'}</small>`,
+      action('part', `<span>${option.label}</span><span class="job-summary">
+        <small>${moment(state.tick + option.ticks)} 到店</small>
+        <small>${option.id === 'supplier' ? '支付零件款 ' + money(option.cost) :
+          option.shippingFee ? '另付加急运费 ' + money(option.shippingFee) : '免运费'}</small></span>`,
         'data-job="' + job.id + '" data-method="' + option.id + '"', 'decision-option')).join('')}</div>`
   } else if (job.eta !== null) {
     const route = state.events.find((event)=>event.visual?.job===job.id && event.visual.kind==='partsSent' && hasRoute(event))
@@ -217,7 +248,9 @@ function jobSheet(job) {
     if (event) choices += `<button type="button" class="button sheet-link" data-replay="${event.id}">回看办理过程 ▷</button>`
   }
   return sheet(job.customer, (job.part?VEHICLES[job.vehicle].name+' · ':'') + jobTitle(job) + ' · ' + status,
-    '<div class="model-portrait job-portrait">' + modelPhoto(job.vehicle) + '</div>' + planned + estimate + work + choices)
+    '<div class="model-portrait job-portrait">' + modelPhoto(job.vehicle) + '</div>' +
+    (leadOrTest ? '<p class="desk-intro">试驾免费。</p>' : '') +
+    '<div class="payment-details">' + jobPayment(job) + '</div>' + planned + estimate + work + choices)
 }
 
 function milestones() {
@@ -245,6 +278,7 @@ function queue() {
     ${jobs.length ? `<ul class="job-list">${jobs.slice(0, 9).map((job) => `<li>
       <div><b>${jobTitle(job)}</b><small>${job.customer}${job.benefit ? ' · ' + job.benefit : ''}</small></div>
       <div class="job-next"><span>${jobStatus(state, job)}</span>
+        ${jobPayment(job)}
         <small>${job.eta !== null ? moment(job.eta) + ' 零件到店' : job.promise !== undefined ? moment(job.promise) + ' 取车' : ''}</small></div>
     </li>`).join('')}</ul>` : '<p class="quiet">当前预约已处理。营业时间推进后会有新业务。</p>'}
   </section>`
@@ -255,7 +289,8 @@ function eventList(events) {
   return '<ol class="event-list">' + events.map((event) => `
     <li class="event ${event.type}">
       <i aria-hidden="true"></i>
-      <div><time>${moment(event.tick)} · ${labels[event.shop]}</time><b>${event.title}</b><p>${event.detail}</p>
+      <div><time>${moment(event.tick)} · ${labels[event.shop]}</time>
+      <b>${event.title}</b><p>${event.detail}</p>${paymentSummary(event.payment)}
       ${replayable(event) ? `<button type="button" class="text-button" data-replay="${event.id}">回放 ▷</button>` : ''}</div>
     </li>`).join('') + '</ol>'
 }
@@ -319,7 +354,8 @@ function fieldDetails(model) {
   const repair = jobs.filter((job)=>job.stage==='intake'||(job.stage==='repair'&&job.until===null))
   if (bay === null) return sheet('维修登记', '店员在这里确认车主想做哪些检查、保养或维修。', groupJobs(repair,'现在没有车等着登记。'))
   const repairChoices = repair.length ? '<div class="sheet-list">' + repair.slice(0,6).map((job)=>
-    action('bay', `<span><b>${job.customer}</b><small>${jobTitle(job)}</small></span><span>安排到这台</span>`,
+    action('bay', `<span><b>${job.customer}</b><small>${jobTitle(job)}</small></span>
+      <span class="job-summary"><span>安排到这台</span>${jobPayment(job)}</span>`,
       'data-job="' + job.id + '" data-bay="' + bay + '"', 'sheet-item')).join('') + '</div>' :
     '<p class="quiet">这张维修台空着。车到店、零件齐了才能开工。</p>'
   const upgrade = selectedShop === 'hub' ? action('upgrade', '加一张维修台 · ' + money(24_000),
@@ -434,12 +470,14 @@ function records() {
   const reports = state.reports.map((report) => `<tr>
     <th scope="row">第 ${report.day} 日</th><td>${report.deliveries}</td><td>${report.repairs}</td>
     <td>${report.onTime} / ${report.rebooked} / ${report.late}</td>
-    <td>${money(report.contribution - report.costs)}</td><td>${money(report.cash)}</td></tr>`).join('')
-  return `<div class="title-row"><div><h1>经营记录</h1><p>查看顾客提车、保养和修车的记录。</p></div></div>
+    <td>${money(report.revenue)}</td><td>${money(report.itemCosts)}</td>
+    <td>${money(report.costs)}</td><td>${money(report.cash)}</td></tr>`).join('')
+  return `<div class="title-row"><div><h1>经营记录</h1><p>点开的每笔业务会列出收款与费用。日终表汇总当天收款、已完成业务的车辆和零件成本，以及固定开销和运费。</p></div></div>
     <section class="content-card report-card">
       <div class="section-head"><h2>日终结算</h2><span>最近 21 个营业日</span></div>
       ${reports ? `<div class="table-wrap"><table>
-        <thead><tr><th>营业日</th><th>顾客提车</th><th>保养或修好</th><th>准时 / 改约 / 晚于约定</th><th>当天经营结余</th><th>收店时余额</th></tr></thead>
+        <thead><tr><th>营业日</th><th>顾客提车</th><th>保养或修好</th><th>准时 / 改约 / 晚于约定</th>
+        <th>当天实际收款</th><th>车辆和零件成本</th><th>固定开销和运费</th><th>收店时余额</th></tr></thead>
         <tbody>${reports}</tbody></table></div>` : '<p class="quiet">营业时钟走到 17:00 后生成当天结算。</p>'}
     </section>
     <section class="content-card history-card"><div class="section-head"><h2>业务时间线</h2></div>${eventList(state.events)}</section>`
@@ -488,7 +526,13 @@ function frameLabel(frame) {
   const element = view.querySelector('[data-playing]')
   if (!element) return
   element.hidden = !frame
-  element.textContent = frame ? (frame.replay ? '回放 · ' : '') + motionTitle(frame.event) : ''
+  if (!frame) {
+    element.textContent = ''
+    return
+  }
+  const payment = frame.event.payment
+  element.textContent = (frame.replay ? '回放 · ' : '') + motionTitle(frame.event) +
+    (payment ? ' · ' + receiptLabel(payment) : '')
 }
 
 function mountMap(canvas, film, reduced) {
