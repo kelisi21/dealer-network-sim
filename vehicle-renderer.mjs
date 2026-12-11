@@ -180,6 +180,10 @@ function initializeRenderer() {
   const uniforms = Object.fromEntries(['heading','tilt','wheel','spin','brake','castingShadow'].map(name => [name,gl.getUniformLocation(pipeline,name)]))
   const assets = new Map()
   const parked = new Map()
+  const movingShadow = document.createElement('canvas')
+  movingShadow.width = WIDTH
+  movingShadow.height = HEIGHT
+  let lastShadow
 
   function load(model) {
     const asset = { promise:null, gpu:null }
@@ -243,16 +247,31 @@ function initializeRenderer() {
     draw(ctx, model, x, y, scale, pose, shadow = false) {
       const asset = assets.get(model)?.gpu
       if (!asset || gl.isContextLost()) return false
+      const blur = (1.5+Math.max(0,(pose.lift ?? 7)-7)*.08)*SCALE/scale
       let image
-      if (pose.animated) image = render(asset,pose,shadow)
-      else {
-        const key = shadow ? model+':'+pose.yaw+':shadow' : [model,pose.yaw,pose.distance,pose.turned].join(':')
+      if (pose.animated && !shadow) image = render(asset,pose,false)
+      else if (pose.animated) {
+        // The soft silhouette can reuse nearby poses while the visible wheels still turn each frame.
+        const key = [model,Math.round(pose.yaw*24),Math.round((pose.grade ?? 0)*36),
+          Math.round((pose.curvature ?? 0)*8),Math.round(blur*2)].join(':')
+        image = movingShadow
+        if (key !== lastShadow) {
+          const buffer = image.getContext('2d')
+          buffer.clearRect(0,0,WIDTH,HEIGHT)
+          buffer.filter = 'blur(' + blur + 'px)'
+          buffer.drawImage(render(asset,pose,true),0,0)
+          lastShadow = key
+        }
+      } else {
+        const key = shadow ? [model,pose.yaw,blur,'shadow'].join(':') : [model,pose.yaw,pose.distance,pose.turned].join(':')
         image = parked.get(key)
         if (!image) {
           image = document.createElement('canvas')
           image.width = WIDTH
           image.height = HEIGHT
-          image.getContext('2d').drawImage(render(asset,pose,shadow),0,0)
+          const buffer = image.getContext('2d')
+          if (shadow) buffer.filter = 'blur(' + blur + 'px)'
+          buffer.drawImage(render(asset,pose,shadow),0,0)
           parked.set(key,image)
           if (parked.size > 64) parked.delete(parked.keys().next().value)
         }

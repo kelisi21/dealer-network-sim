@@ -5,7 +5,7 @@ import {
 } from './game.mjs?v=8'
 import { loadGame } from './storage.mjs?v=8'
 import { drawMap } from './map.mjs?v=4'
-import { SCENE_HEIGHT, SCENE_WIDTH, appointmentSpot, clipFrame, describeScene, hasRoute, makeClip, motionTitle, mountScene, replayable } from './scene.mjs?v=10'
+import { SCENE_HEIGHT, SCENE_WIDTH, appointmentSpot, clipFrame, describeScene, hasRoute, makeClip, motionTitle, mountScene, replayable } from './scene.mjs?v=11'
 import { VEHICLES, vehicleImage } from './vehicles.mjs?v=4'
 import { LESSONS, readLesson, saveLesson } from './tutorial.mjs?v=7'
 
@@ -464,7 +464,8 @@ function overview(model) {
     <div class="shop-stage">
       <div class="shop-camera${zoomed ? ' zoomed' : ''}" data-shop="${selectedShop}"${zoomed ? ' tabindex="0" role="region" aria-label="门店画面，拖动或用方向键移动"' : ''}>
         <div class="shop-world">
-          <canvas id="shop-scene" width="${SCENE_WIDTH*2}" height="${SCENE_HEIGHT*2}" aria-hidden="true"></canvas>
+          <canvas id="shop-ground" width="${SCENE_WIDTH}" height="${SCENE_HEIGHT}" aria-hidden="true"></canvas>
+          <canvas id="shop-scene" width="${SCENE_WIDTH}" height="${SCENE_HEIGHT}" aria-hidden="true"></canvas>
           <div class="scene-spots">${markers}</div>
         </div>
       </div>
@@ -707,7 +708,7 @@ function render({ centerAppointment = false } = {}) {
   if (detailOpen && view.querySelector('.floor-details')) view.querySelector('.floor-details').open = true
   const film = clip?.page===page && clip?.shop===selectedShop ? clip : null
   const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches
-  if (model) stopDrawing = mountScene(view.querySelector('#shop-scene'), model, film, frameLabel, reduced)
+  if (model) stopDrawing = mountScene(view.querySelector('#shop-ground'), view.querySelector('#shop-scene'), model, film, frameLabel, reduced)
   else if (page === 'network') stopDrawing = mountMap(view.querySelector('#network-map'), film, reduced)
   if (reduced && film && clipFrame(film, performance.now())) {
     frameLabel({ event: film.steps.at(-1).event, replay: film.replay })

@@ -1,8 +1,8 @@
 import { dayOf, jobsInSlots, jobStatus, needsPart } from './game.mjs?v=8'
 import { GROUND_SLOPE, projectAt } from './camera.mjs?v=10'
-import { MODELS, NEW_ENERGY_MODELS, VEHICLES, vehicleImage } from './vehicles.mjs?v=4'
+import { NEW_ENERGY_MODELS, VEHICLES, vehicleImage } from './vehicles.mjs?v=4'
 import { SCENE_WIDTH, SCENE_HEIGHT, SHOPS, followPath, parkedHeading, shopMotion } from './shop-layout.mjs?v=10'
-import { vehicleRenderer } from './vehicle-renderer.mjs?v=10'
+import { vehicleRenderer } from './vehicle-renderer.mjs?v=11'
 export { SCENE_WIDTH, SCENE_HEIGHT } from './shop-layout.mjs?v=10'
 
 const SCENE_COLORS = {
@@ -42,19 +42,15 @@ const project = (layout, x, y, z = 0) => projectAt(layout.ox, layout.oy, layout.
 const shade = (fill, factor) => '#' + [1, 3, 5].map((i) =>
   Math.min(255, Math.round(parseInt(fill.slice(i, i + 2), 16) * factor)).toString(16).padStart(2, '0')).join('')
 const carArt = new Map()
-let artworkReady
+const artworkRequests = new Map()
 
-function loadArtwork() {
-  artworkReady ??= Promise.all(MODELS.map((model) => new Promise((resolve) => {
+function loadArtwork(model) {
+  if (!artworkRequests.has(model)) {
     const img = new Image()
-    img.onload = () => {
-      carArt.set(model, img)
-      resolve()
-    }
-    img.onerror = resolve
     img.src = vehicleImage(model)
-  })))
-  return artworkReady
+    artworkRequests.set(model, img.decode().then(() => carArt.set(model,img), () => {}))
+  }
+  return artworkRequests.get(model)
 }
 
 function shape(ctx, points, fill, stroke) {
@@ -226,6 +222,22 @@ function carSurface(l, pose, axles) {
   return { ...pose, floor, grade:Math.atan(rise/scale), wheelLift:heights.map(z => (z-floor)/scale) }
 }
 
+let softOval
+function softShadow(ctx,x,y,rx,ry) {
+  if (!softOval) {
+    softOval = document.createElement('canvas')
+    softOval.width = softOval.height = 32
+    const stamp = softOval.getContext('2d')
+    const gradient = stamp.createRadialGradient(16,16,6,16,16,16)
+    gradient.addColorStop(0,'#28342c')
+    gradient.addColorStop(.65,'#28342c90')
+    gradient.addColorStop(1,'#28342c00')
+    stamp.fillStyle = gradient
+    stamp.fillRect(0,0,32,32)
+  }
+  ctx.drawImage(softOval,x-rx,y-ry,rx*2,ry*2)
+}
+
 function carShadow(ctx, l, pose, renderer) {
   const { p, yaw, lift, floor, vehicle } = pose
   const height = Math.max(0,lift-7)
@@ -233,13 +245,12 @@ function carShadow(ctx, l, pose, renderer) {
   const [x,y] = project(l,p[0]+.55*vz,p[1]+.29*vz,floor)
   ctx.save()
   ctx.globalAlpha *= .25 - Math.min(.09,height*.0045)
-  ctx.filter = 'blur(' + (1.5+height*.08) + 'px)'
   if (!renderer?.draw(ctx,vehicle,x,y,l.scale,pose,true)) {
     const { length,width } = VEHICLES[vehicle]
     const c = Math.cos(yaw), s = Math.sin(yaw)
     ctx.translate(x,y)
     ctx.transform(l.scale*(c-s),l.scale*GROUND_SLOPE*(c+s),-l.scale*(s+c),l.scale*GROUND_SLOPE*(c-s),0,0)
-    oval(ctx,0,0,width,length,'#28392f')
+    softShadow(ctx,0,0,width*1.12,length*1.12)
   }
   ctx.restore()
   const axles = renderer?.axles(vehicle) ?? [[-.43,.73],[-.43,-.73]]
@@ -247,12 +258,11 @@ function carShadow(ctx, l, pose, renderer) {
   if (height >= 9) return
   ctx.save()
   ctx.globalAlpha *= .30 * (1-height/9)
-  ctx.filter = 'blur(1px)'
   for (const [width,along] of axles) {
     for (const across of [width,-width]) {
       const contact = [p[0]+across*c-along*s,p[1]+across*s+along*c]
       const [tx,ty] = project(l,...contact,floorHeight(l,contact)+.15)
-      oval(ctx,tx,ty,l.scale*.104,l.scale*.041,'#28342c')
+      softShadow(ctx,tx,ty,l.scale*.139,l.scale*.073)
     }
   }
   ctx.restore()
@@ -584,10 +594,10 @@ export function makeClip(events, replay, model, previous, priorCars) {
   return { steps, parkedCars: replay ? priorCars : sceneCars(model,current) }
 }
 
-function paintTraffic(ctx, model, time, frame, cars, renderer) {
+function paintTraffic(ctx, model, time, frame, cars, renderer, moving) {
   const l = model.layout
   const tasks = []
-  const { event, motion, progress, wheelStart } = frame ?? {}
+  const { event, motion, wheelStart } = frame ?? {}
   const vehicle = event?.visual.vehicle
   const kind = event?.visual.kind
   const staticCars = frame?.cars ?? cars
@@ -606,13 +616,11 @@ function paintTraffic(ctx, model, time, frame, cars, renderer) {
       ctx.restore()
     } })
   }
-  const idle = Math.sin(time/580)*.35
   for (const staff of model.people) {
     if ((kind==='partsArrive' && staff.role==='courier') ||
         (kind==='customerIn' && staff.job===event.visual.job)) continue
-    personAt(staff.point,staff.role,idle)
+    personAt(staff.point,staff.role)
   }
-  const moving = motion?.path ? followPath(motion.path, progress) : null
   for (const actor of staticCars.values()) carAt(actor)
   for (const { position:p } of model.bays) {
     const parked = [...staticCars.values()].find(actor => actor.p === p)
@@ -620,11 +628,11 @@ function paintTraffic(ctx, model, time, frame, cars, renderer) {
       Math.hypot(moving.p[0]-p[0],moving.p[1]-p[1])<.03
     const lift = parked?.lift ?? (atLift ? moving.lift : 7)
     paintLift(ctx,l,p,lift)
-    personAt([p[0]+.42,p[1]-1.51],'tech',lift > 24 ? time/505 : idle)
+    personAt([p[0]+.42,p[1]-1.51],'tech',lift > 24 ? time/505 : 0)
   }
   for (const { job, position:p } of model.deliveries) {
     if (!job || !staticCars.has('job:'+job.id)) continue
-    personAt([p[0]+.12,p[1]-1.53],'visitor',idle)
+    personAt([p[0]+.12,p[1]-1.53],'visitor')
   }
   if (model.intake && staticCars.has('job:'+model.intake.id)) {
     personAt([l.intake[0],l.intake[1]+1.66],'advisor')
@@ -639,51 +647,112 @@ function paintTraffic(ctx, model, time, frame, cars, renderer) {
   for (const task of tasks) task.draw()
 }
 
-function layer(model, vacant) {
-  const bitmap=document.createElement('canvas')
-  bitmap.width=SCENE_WIDTH*2
-  bitmap.height=SCENE_HEIGHT*2
-  const ctx=bitmap.getContext('2d')
-  ctx.scale(2,2)
-  renderGround(ctx,model,vacant)
-  return bitmap
+const groundCache = new Map()
+function groundLayer(model, width, height, vacant = false) {
+  const fixtures = model.open && !vacant ? [model.stock,model.bays.length,model.deliveries.length].join(':') : 'vacant'
+  const key = [model.id,width,height,fixtures].join('/')
+  if (!groundCache.has(key)) {
+    const bitmap = document.createElement('canvas')
+    bitmap.width = width
+    bitmap.height = height
+    const ctx = bitmap.getContext('2d',{ alpha:false })
+    ctx.scale(width/SCENE_WIDTH,height/SCENE_HEIGHT)
+    renderGround(ctx,model,vacant)
+    groundCache.set(key,bitmap)
+    if (groundCache.size > 4) groundCache.delete(groundCache.keys().next().value)
+  }
+  return groundCache.get(key)
 }
 
-export function mountScene(canvas, model, clip, onFrame, frozen) {
-  const ctx=canvas.getContext('2d')
-  ctx.setTransform(canvas.width/SCENE_WIDTH,0,0,canvas.height/SCENE_HEIGHT,0,0)
-  const solid=layer(model,false)
-  const before=clip?.steps.some(({event})=>event.visual.kind==='open') ? layer(model,true) : null
-  const cars=model.open ? sceneCars(model,clip?.parkedCars) : null
-  const renderer=model.open ? vehicleRenderer() : null
-  let raf, rendered=-Infinity, lastLabel, disposed=false
+export function mountScene(ground, canvas, model, clip, onFrame, frozen) {
+  const background = ground.getContext('2d',{ alpha:false })
+  const ctx = canvas.getContext('2d')
+  const cars = model.open ? sceneCars(model,clip?.parkedCars) : new Map()
+  const renderer = model.open ? vehicleRenderer() : null
+  const requested = new Set()
+  let raf, idleTimer, lastLabel, lastReveal, disposed = false, dirty = true
+
+  function schedule() {
+    if (!disposed && raf === undefined) raf = requestAnimationFrame(draw)
+  }
+
+  function invalidate() {
+    dirty = true
+    schedule()
+  }
+
+  function requestVehicle(vehicle) {
+    if (requested.has(vehicle)) return
+    requested.add(vehicle)
+    loadArtwork(vehicle).then(invalidate)
+    renderer?.ready([vehicle]).then(invalidate)
+  }
+
+  function resize() {
+    const width = Math.min(1920, Math.max(1, Math.round(canvas.clientWidth * Math.min(window.devicePixelRatio,2))))
+    const height = Math.max(1, Math.round(width*SCENE_HEIGHT/SCENE_WIDTH))
+    if (canvas.width !== width || canvas.height !== height || lastReveal === undefined) {
+      for (const layer of [ground, canvas]) {
+        layer.width = width
+        layer.height = height
+      }
+      ctx.setTransform(width/SCENE_WIDTH,0,0,height/SCENE_HEIGHT,0,0)
+      lastReveal = undefined
+      return true
+    }
+    return false
+  }
+
   function draw(now) {
     raf = undefined
-    const frame=frozen?null:clipFrame(clip,now)
-    if (now-rendered>=(frame ? 25 : 85) || frozen) {
-      rendered=now
-      const key=frame?.event.id
-      if (key!==lastLabel) {
-        lastLabel=key
-        onFrame(frame)
-      }
-      const reveal = frame?.event.visual.kind==='open' ? Math.max(0,Math.min(1,(frame.progress-.10)/.27)) : 1
-      if (before && reveal<1) ctx.drawImage(before,0,0,SCENE_WIDTH,SCENE_HEIGHT)
-      ctx.globalAlpha = reveal
-      ctx.drawImage(solid,0,0,SCENE_WIDTH,SCENE_HEIGHT)
-      if (model.open && reveal>.13) paintTraffic(ctx,model,model.active&&!frozen?now:0,frame,cars,renderer)
-      ctx.globalAlpha = 1
+    clearTimeout(idleTimer)
+    const frame = frozen ? null : clipFrame(clip,now)
+    const key = frame?.event.id
+    const changed = key !== lastLabel
+    if (changed) {
+      lastLabel = key
+      onFrame(frame)
     }
-    if (!frozen && (model.active || (clip?.pausedAt === undefined && frame))) raf=requestAnimationFrame(draw)
-  }
-  draw(performance.now())
-  if (model.open) {
-    Promise.all([loadArtwork(),renderer?.ready(MODELS)]).then(() => {
-      if (!disposed && raf === undefined) {
-        rendered = -Infinity
-        draw(performance.now())
+    const reveal = frame?.event.visual.kind === 'open' ? Math.max(0,Math.min(1,(frame.progress-.10)/.27)) : 1
+    const revealChanged = reveal !== lastReveal
+    if (revealChanged) {
+      const { width, height } = ground
+      if (reveal < 1) background.drawImage(groundLayer(model,width,height,true),0,0)
+      if (reveal > 0) {
+        background.globalAlpha = reveal
+        background.drawImage(groundLayer(model,width,height),0,0)
+        background.globalAlpha = 1
       }
-    })
+      lastReveal = reveal
+    }
+    const visibleCars = frame?.cars ?? cars
+    for (const actor of visibleCars.values()) requestVehicle(actor.vehicle)
+    if (frame?.motion && !frame.motion.role) requestVehicle(frame.event.visual.vehicle)
+
+    const playing = frame && clip.pausedAt === undefined
+    const working = model.active && !frozen && [...visibleCars.values()].some(actor => actor.lift > 24)
+    if (dirty || changed || revealChanged || (playing && frame.motion) || working) {
+      ctx.clearRect(0,0,SCENE_WIDTH,SCENE_HEIGHT)
+      if (model.open && reveal > .13) {
+        const moving = frame?.motion?.path ? followPath(frame.motion.path,frame.progress) : null
+        ctx.globalAlpha = reveal
+        paintTraffic(ctx,model,model.active&&!frozen ? now : 0,frame,cars,renderer,moving)
+        ctx.globalAlpha = 1
+      }
+      dirty = false
+    }
+    if (playing) schedule()
+    else if (working) idleTimer = setTimeout(schedule,160)
   }
-  return () => { disposed=true; cancelAnimationFrame(raf) }
+
+  resize()
+  draw(performance.now())
+  const observer = new ResizeObserver(() => { if (resize()) invalidate() })
+  observer.observe(canvas)
+  return () => {
+    disposed = true
+    cancelAnimationFrame(raf)
+    clearTimeout(idleTimer)
+    observer.disconnect()
+  }
 }
