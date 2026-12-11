@@ -376,13 +376,11 @@ function fieldDetails(model) {
   if (inspected === 'sales') {
     return sheet('看车和试驾', '点顾客查看接待进度。',
       groupJobs(jobs.filter(({stage})=>['lead','test','contract','handoff'].includes(stage)), '目前没有顾客等着试驾。有预约后会出现在这里。') +
-      '<button type="button" class="button sheet-link" data-page="appointments">打开预约表</button> ' +
       '<button type="button" class="button sheet-link" data-inspect="cars">看看店里有哪些车</button>')
   }
   if (inspected === 'delivery') {
     return sheet('顾客提车区', '新车到店、顾客付好款、店员检查完车辆后，就能交给顾客。',
       groupJobs(jobs.filter(({stage})=>stage==='delivery'),'现在没有人来提车。') +
-      '<button type="button" class="button sheet-link" data-page="appointments">打开预约表</button> ' +
       action('upgrade', '加一个提车位 · ' + money(20_000), 'data-shop="hub" data-resource="delivery"', 'sheet-link'))
   }
   if (inspected === 'garage') return sheet('待售车库', '查看库存、单车进价和到车时间。', inventory('garage'))
