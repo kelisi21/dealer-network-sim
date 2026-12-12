@@ -64,6 +64,17 @@ export function shopCamera(view) {
   const observer = new ResizeObserver(measure)
   const eventInCamera = (event) => bounds && camera?.tabIndex >= 0 && camera.contains(event.target)
 
+  function resetCamera() {
+    Object.assign(position,initialView())
+    paint()
+    refreshResolution()
+  }
+
+  view.addEventListener('dblclick',event=>{
+    if (!eventInCamera(event) || event.target.closest('.scene-spot') || dragging || suppressClick) return
+    resetCamera()
+  })
+
   view.addEventListener('wheel', event => {
     if (!eventInCamera(event) || event.ctrlKey || event.metaKey || !event.deltaY) return
     event.preventDefault()
@@ -131,9 +142,7 @@ export function shopCamera(view) {
     if (offset) changeAt(0,0,position.zoom,...offset)
     else if (['+','=','-','0','Home'].includes(event.key)) {
       if (event.key === '0' || event.key === 'Home') {
-        Object.assign(position,initialView())
-        paint()
-        refreshResolution()
+        resetCamera()
       } else {
         const { left,top } = camera.getBoundingClientRect()
         changeAt(left+bounds.width/2,top+bounds.height/2,position.zoom*(event.key==='-' ? 1/1.2 : 1.2))

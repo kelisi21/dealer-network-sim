@@ -1,4 +1,5 @@
-import { dayOf, jobsInSlots, jobStatus, needsPart } from './game.mjs?v=13'
+import { dayOf, jobsInSlots, jobStatus, needsPart, shopUpgrade, incomingPart, moment } from './game.mjs?v=15'
+import { ROLES, experienced } from './career.mjs?v=1'
 import { GROUND_SLOPE, projectAt } from './camera.mjs?v=10'
 import { NEW_ENERGY_MODELS, VEHICLES, vehicleImage } from './vehicles.mjs?v=4'
 import { SCENE_WIDTH, SCENE_HEIGHT, SHOPS, followPath, parkedHeading, shopMotion } from './shop-layout.mjs?v=13'
@@ -286,7 +287,7 @@ function car(ctx, l, pose, renderer) {
   if (!renderer?.draw(ctx,vehicle,x,y,l.scale,pose)) fallbackCar(ctx,l,p,vehicle,height,yaw)
 }
 
-function person(ctx, l, p, role, motion = 0, carries = false) {
+function person(ctx, l, p, role, motion = 0, carries = false, trained = false, greeting = false) {
   const color = { advisor:'#5c8c7e', tech:'#437582', visitor:'#bd8d61', courier:'#778e50' }[role]
   const [x,y] = project(l,...p,7)
   const walk = Math.sin(motion) * 3
@@ -295,7 +296,9 @@ function person(ctx, l, p, role, motion = 0, carries = false) {
   line(ctx,[x+2,y-9],[x+3-walk,y+1],'#354c46',3)
   shape(ctx,[[x-5,y-24],[x+5,y-24],[x+4,y-8],[x-4,y-8]],color)
   line(ctx,[x-5,y-21],[x-7,y-14+walk],color,3)
-  line(ctx,[x+4,y-21],[x+7,y-14-walk],color,3)
+  line(ctx,[x+4,y-21],[x+7,y-(greeting?23:14)-walk],color,3)
+  if (trained) line(ctx,[x-4,y-21],[x,y-21],'#fed273',2)
+  if (role==='advisor' && greeting) line(ctx,[x-7,y-16],[x-2,y-14],'#eef1e4',4)
   oval(ctx,x,y-28,4.5,5,'#d5a278')
   oval(ctx,x,y-32,4.8,2.5,role==='tech'?'#5e8c9b':'#405b4f')
   if (carries) box(ctx,l,p[0]+.16,p[1]+.11,.31,.25,8,'#dcb57a',13)
@@ -599,7 +602,18 @@ export function describeScene(state, id) {
   const { capacity } = store
   const stock = Object.values(store.parts).some(n=>n>0)
   const display = [], trials = []
-  people.push({ point: [layout.desk[0]+.22,layout.desk[1]+.82], role:'advisor' })
+  function worker(point, role, job, index = 0) {
+    const title = ROLES[role].title
+    const trained = experienced(store,role)
+    const description = job ? job.customer + ' · ' + jobStatus(state,job) :
+      role==='parts' && state.shipments.some(s=>s.shop===id && !s.vehicle) ? '等待零件到店' : '空闲'
+    const drawRole = role==='repair'?'tech':role==='parts'?'courier':'advisor'
+    people.push({ point, role:drawRole, trained, serving:Boolean(job), worker:role, index })
+    targets.push(target('staff:'+role,title+' · '+description,visitorOutline(layout,point),
+      { worker:role, hint:title + (trained?'（熟练）':'')+' · '+description }))
+  }
+  const deskRole = layout.exhibits?'sales':'intake'
+  worker([layout.desk[0]+.22,layout.desk[1]+.82],deskRole,jobsInSlots(state,id,deskRole)[0])
 
   if (layout.exhibits) {
     const day = dayOf(state.tick)
@@ -643,7 +657,7 @@ export function describeScene(state, id) {
       people.push({ point:p, role:'visitor', job:lead.id })
       targets.push(target('job:'+lead.id,lead.customer+' · 看车和试驾',visitorOutline(layout,p),{ visitor:lead.id }))
     }
-    if (capacity.sales>1) people.push({ point:[layout.secondDesk[0]+.22,layout.secondDesk[1]+.82], role:'advisor' })
+    if (capacity.sales>1) worker([layout.secondDesk[0]+.22,layout.secondDesk[1]+.82],'sales',activeSales[1],1)
   }
   if (layout.parts) {
     targets.push(zoneTarget(layout,'parts','parts','查看库里的零件和运送进度'))
@@ -653,7 +667,7 @@ export function describeScene(state, id) {
       targets.push(target('parts','查看 '+(i+1)+' 号零件货架',outline))
     }
     if (capacity.parts===1) targets.push(reservedTarget(layout,'parts',1,rackReserve(layout.secondRack),6,'预留货架'))
-    people.push({ point:[layout.parts[0]+.48,layout.partsWalk[1]], role:'courier' })
+    worker([layout.parts[0]+.48,layout.partsWalk[1]],'parts',jobs.find(job=>job.eta!==null || incomingPart(state,job)))
   }
   if (layout.bays) targets.push(zoneTarget(layout,'repair','repair','打开维修区'))
   const bays = jobsInSlots(state,id,'repair').map((job,i) => {
@@ -729,18 +743,51 @@ export function describeScene(state, id) {
     if (total > parked.length) targets.push(target('garage','查看车库内侧停放的车辆',
       parkingOutline(layout,layout.garage.covered,5),{ label:'车库内侧 · '+(total-parked.length)+' 台' }))
   }
+  for (const [i,{job,position:p}] of bays.entries()) worker([p[0]+.42,p[1]-1.51],'repair',job,i)
+  for (const [i,{job,position:p}] of deliveries.entries()) {
+    if (job) {
+      worker([p[0]-.64,p[1]-1.59],'delivery',job,i)
+      targets.push(target('job:'+job.id,job.customer+' · 等待提车',visitorOutline(layout,[p[0]+.12,p[1]-1.53]),{owner:job.id}))
+    }
+  }
+  for (const [i,{job,position:p}] of intakes.entries()) {
+    if (job) worker([p[0]+.86,p[1]+.3],'intake',job,i)
+  }
+  for (const spot of targets) {
+    if (spot.reserve) {
+      const option = shopUpgrade(state,id,spot.reserve)
+      spot.hint = option.area+'扩建 · ¥'+option.price.toLocaleString('zh-CN')+' · 点击看效果'
+    } else if (spot.actor?.startsWith('stock:')) {
+      spot.hint = spot.name+' · 待售'
+    } else if (spot.actor?.startsWith('trial:')) {
+      spot.hint = VEHICLES[trials.find(t=>'trial:'+t.i===spot.actor).vehicle].name+' · 试驾安排'
+    } else if (spot.key.startsWith('bay:')) {
+      spot.hint = spot.name.slice(3)+' · 空闲，可安排车辆'
+    } else if (spot.key.startsWith('job:')) {
+      const job = jobs.find(j=>'job:'+j.id===spot.key)
+      if (job) spot.hint = job.customer+' · '+VEHICLES[job.vehicle].name+' · '+jobStatus(state,job)
+    } else if (spot.zone==='garage') {
+      const next = state.shipments.find(s=>s.vehicle)
+      if (next) spot.hint = VEHICLES[next.vehicle].name+' · '+moment(next.eta)+' 到店'
+    }
+  }
   return { layout,id,open,capacity,targets,people,jobs,bays,deliveries,waiting,intakes,parked,display,trials,
     stock, active:!state.paused }
 }
 
 export function appointmentSpot({ targets }, { key, location }) {
+  if (!location) {
+    const area = key.split(':')[0]
+    const primary = area==='buy' ? 'garage' : area==='invite'?'sales':area
+    return targets.find(spot=>spot.key===key) ?? targets.find(spot=>spot.key===primary)
+  }
   if (location !== 'trial' && location !== 'showroom') {
     const vehicle = targets.find(spot => spot.key === key)
     if (vehicle) return vehicle
   }
   const area = location === 'pickup' ? 'intake' : location
   const spots = targets.filter(spot => spot.location === area)
-  return spots.find(spot => !spot.key.startsWith('job:')) ?? spots[0]
+  return spots.find(spot => !spot.key.startsWith('job:')) ?? spots[0] ?? targets.find(spot=>spot.key===key)
 }
 
 function sceneCars(model, previous) {
@@ -764,7 +811,8 @@ function sceneCars(model, previous) {
 export function makeClip(events, replay, model, previous, priorCars) {
   const steps = events.map(event => {
     const motion = model ? shopMotion(model,event,replay) : null
-    return { event, motion, duration: motion?.duration ?? motionDuration(event) }
+    const beforeUpgrade = event.visual.kind==='upgrade' && !replay && previous?.open ? previous : null
+    return { event, motion, beforeUpgrade, duration: motion?.duration ?? motionDuration(event) }
   })
   if (!model?.open) return { steps }
 
@@ -804,7 +852,8 @@ function paintTraffic(ctx, model, time, frame, cars, renderer, moving) {
   const vehicle = event?.visual.vehicle
   const kind = event?.visual.kind
   const staticCars = frame?.cars ?? cars
-  const personAt = (p,role,movement=0, carries=false) => tasks.push({ p, draw:()=>person(ctx,l,p,role,movement,carries) })
+  const personAt = (p,role,movement=0,carries=false,trained=false,greeting=false) =>
+    tasks.push({ p, draw:()=>person(ctx,l,p,role,movement,carries,trained,greeting) })
   const carAt = (actor) => {
     const pose = carSurface(l,actor,renderer?.axles(actor.vehicle))
     const { p, opacity = 1 } = pose
@@ -820,25 +869,24 @@ function paintTraffic(ctx, model, time, frame, cars, renderer, moving) {
     } })
   }
   for (const staff of model.people) {
-    if ((kind==='partsArrive' && staff.role==='courier') ||
+    if (staff.role==='tech' || (kind==='partsArrive' && staff.role==='courier') ||
         (kind==='customerIn' && staff.job===event.visual.job)) continue
-    personAt(staff.point,staff.role)
+    const receiving = staff.serving && staff.role==='advisor'
+    personAt(staff.point,staff.role,receiving ? time/520 : 0,false,staff.trained,receiving)
   }
   for (const actor of staticCars.values()) carAt(actor)
-  for (const { position:p } of model.bays) {
+  for (const [i,{ position:p }] of model.bays.entries()) {
     const parked = [...staticCars.values()].find(actor => actor.p === p)
     const atLift = moving && (kind==='repairStart' || kind==='repairDone') &&
       Math.hypot(moving.p[0]-p[0],moving.p[1]-p[1])<.03
     const lift = parked?.lift ?? (atLift ? moving.lift : 7)
     paintLift(ctx,l,p,lift)
-    personAt([p[0]+.42,p[1]-1.51],'tech',lift > 24 ? time/505 : 0)
+    const tech = model.people.find(person=>person.worker==='repair' && person.index===i)
+    personAt(tech.point,'tech',lift > 24 ? time/505 : 0,false,tech.trained)
   }
   for (const { job, position:p } of model.deliveries) {
     if (!job || !staticCars.has('job:'+job.id)) continue
     personAt([p[0]+.12,p[1]-1.53],'visitor')
-  }
-  for (const { job, position:p } of model.intakes) {
-    if (job && staticCars.has('job:'+job.id)) personAt([p[0]+.86,p[1]+.3],'advisor')
   }
   if (moving) {
     if (motion.role) personAt(moving.p,motion.role,moving.distance*7.8,motion.role==='courier')
@@ -884,6 +932,10 @@ function trafficHits(markers, model, frame, cars, moving, renderer, revealed) {
     if (animated) hasMarker = true
   }
   const activeVisitor = frame?.event.visual.kind==='customerIn' ? frame.event.visual.job : null
+  for (const worker of markers.workers) {
+    worker.toggleAttribute('hidden',!revealed || (worker.dataset.worker==='parts' && frame?.event.visual.kind==='partsArrive') ||
+      (worker.dataset.owner && !staticCars.has('job:'+worker.dataset.owner)))
+  }
   for (const button of markers.visitors) {
     const following = moving && activeVisitor===Number(button.dataset.visitor)
     button.toggleAttribute('hidden',!revealed)
@@ -940,7 +992,7 @@ export function mountScene(ground, canvas, model, clip, onFrame, frozen) {
   const layer = world?.querySelector('.scene-spots')
   const markers = layer && model.open ? {
     cars:layer.querySelectorAll('[data-actor]'), visitors:layer.querySelectorAll('[data-visitor]'),
-    follower:layer.querySelector('[data-motion-spot]'), poses:new WeakMap(),
+    follower:layer.querySelector('[data-motion-spot]'), workers:layer.querySelectorAll('[data-worker],[data-owner]'), poses:new WeakMap(),
   } : null
   const requested = new Set()
   let raf, idleTimer, lastLabel, lastReveal, disposed = false, dirty = true
@@ -987,11 +1039,12 @@ export function mountScene(ground, canvas, model, clip, onFrame, frozen) {
       lastLabel = key
       onFrame(frame)
     }
-    const reveal = frame?.event.visual.kind === 'open' ? Math.max(0,Math.min(1,(frame.progress-.10)/.27)) : 1
+    const reveal = frame?.beforeUpgrade ? Math.min(1,frame.progress*3) :
+      frame?.event.visual.kind === 'open' ? Math.max(0,Math.min(1,(frame.progress-.10)/.27)) : 1
     const revealChanged = reveal !== lastReveal
     if (revealChanged) {
       const { width, height } = ground
-      if (reveal < 1) background.drawImage(groundLayer(model,width,height,true),0,0)
+      if (reveal < 1) background.drawImage(groundLayer(frame?.beforeUpgrade ?? model,width,height,!frame?.beforeUpgrade),0,0)
       if (reveal > 0) {
         background.globalAlpha = reveal
         background.drawImage(groundLayer(model,width,height),0,0)
@@ -1004,16 +1057,17 @@ export function mountScene(ground, canvas, model, clip, onFrame, frozen) {
     if (frame?.motion && !frame.motion.role) requestVehicle(frame.event.visual.vehicle)
 
     const playing = frame && clip.pausedAt === undefined
-    const working = model.active && !frozen && [...visibleCars.values()].some(actor => actor.lift > 24)
+    const working = model.active && !frozen && (model.people.some(staff=>staff.serving && staff.role==='advisor') ||
+      [...visibleCars.values()].some(actor => actor.lift > 24))
     if (dirty || changed || revealChanged || (playing && frame.motion) || working) {
       ctx.clearRect(0,0,SCENE_WIDTH,SCENE_HEIGHT)
       const moving = frame?.motion?.path ? followPath(frame.motion.path,frame.progress) : null
-      if (model.open && reveal > .13) {
-        ctx.globalAlpha = reveal
+      if (model.open && (frame?.beforeUpgrade || reveal > .13)) {
+        ctx.globalAlpha = frame?.beforeUpgrade ? 1 : reveal
         paintTraffic(ctx,model,model.active&&!frozen ? now : 0,frame,cars,renderer,moving)
         ctx.globalAlpha = 1
       }
-      if (markers && model.open) trafficHits(markers,model,frame,cars,moving,renderer,reveal>.13)
+      if (markers && model.open) trafficHits(markers,model,frame,cars,moving,renderer,Boolean(frame?.beforeUpgrade) || reveal>.13)
       dirty = false
     }
     if (playing) schedule()
