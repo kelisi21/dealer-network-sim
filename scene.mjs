@@ -934,7 +934,7 @@ function trafficHits(markers, model, frame, cars, moving, renderer, revealed) {
   const activeVisitor = frame?.event.visual.kind==='customerIn' ? frame.event.visual.job : null
   for (const worker of markers.workers) {
     worker.toggleAttribute('hidden',!revealed || (worker.dataset.worker==='parts' && frame?.event.visual.kind==='partsArrive') ||
-      (worker.dataset.owner && !staticCars.has('job:'+worker.dataset.owner)))
+      (worker.dataset.owner !== undefined && !staticCars.has('job:'+worker.dataset.owner)))
   }
   for (const button of markers.visitors) {
     const following = moving && activeVisitor===Number(button.dataset.visitor)

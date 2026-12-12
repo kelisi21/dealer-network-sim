@@ -9,7 +9,7 @@ import { BADGES, ROLES, customerNeed, experienced, shopTitle } from './career.mj
 import { SHOP_TYPES as labels, jobLocation, taskButton, worklist, worklistMarkup } from './worklist.mjs?v=1'
 import { soundEnabled, toggleSound, transactionFeedback, unlockSound } from './feedback.mjs?v=1'
 import { drawMap } from './map.mjs?v=4'
-import { SCENE_HEIGHT, SCENE_WIDTH, appointmentSpot, clipFrame, describeScene, hasRoute, makeClip, motionTitle, mountScene, replayable } from './scene.mjs?v=15'
+import { SCENE_HEIGHT, SCENE_WIDTH, appointmentSpot, clipFrame, describeScene, hasRoute, makeClip, motionTitle, mountScene, replayable } from './scene.mjs?v=16'
 import { shopCamera } from './shop-camera.mjs?v=15'
 import { VEHICLES, vehicleImage } from './vehicles.mjs?v=4'
 import { LESSONS, readLesson, saveLesson } from './tutorial.mjs?v=15'
